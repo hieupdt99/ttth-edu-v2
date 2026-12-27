@@ -3,8 +3,26 @@ import type {
   DifficultyLevel,
   McqOptions,
   QuestionPartType,
+  SolutionStep,
   TrueFalseOption,
 } from "@/types/database";
+import {
+  splitSolutionQuick,
+  normalizeSolutionSteps,
+  formatSolutionStepText,
+  hasBalancedMathDelimiters,
+  findSafeSplitIndex,
+  repairUnbalancedSteps,
+} from "./steps";
+
+export {
+  splitSolutionQuick,
+  normalizeSolutionSteps,
+  formatSolutionStepText,
+  hasBalancedMathDelimiters,
+  findSafeSplitIndex,
+  repairUnbalancedSteps,
+};
 
 export interface ParsedTexQuestion {
   orderIndex: number;
@@ -14,11 +32,13 @@ export interface ParsedTexQuestion {
   options: McqOptions | TrueFalseOption[] | null;
   correctAnswer: string | null;
   rawSolution: string | null;
-  solutionSteps: string[];
+  solutionSteps: SolutionStep[];
   id6Code: string | null;
   topicCode: string | null;
   difficulty: DifficultyLevel | null;
   warnings: string[];
+  rawTex: string;
+  needsImage: boolean;
 }
 
 export interface ParsedTexExam {
@@ -1202,116 +1222,138 @@ function extractTitle(preambleAndBody: string): string | null {
   return null;
 }
 
+const MISSING_IMAGE_TEX_PATTERN =
+  /\\immini\b|\\begin\{tikzpicture\}|\\includegraphics\b/i;
+
+const MISSING_IMAGE_TEXT_PATTERNS: RegExp[] = [
+  /hình\s*(?:vẽ\s*)?(?:bên|dưới|trên|sau|minh\s*họa|\d)/i,
+  /đồ\s*thị\s*(?:là\s*đường\s*cong\s*)?như\s*hình/i,
+  /như\s*hình\s*(?:vẽ|bên|dưới|trên|sau)?/i,
+  /quan\s*sát\s*(?:hình|đồ\s*thị)/i,
+  /hình\s*vẽ\s*(?:bên|sau|dưới|trên)?/i,
+];
+
 /**
- * Tách nhanh lời giải `\loigiai{...}` thành mảng các bước mà KHÔNG cắt ngang
- * bảng `<table>...</table>`, công thức display `$$...$$` / `\[...\]`, hay môi trường LaTeX.
+ * Phát hiện câu hỏi có nhắc tới hình vẽ / đồ thị hoặc chứa `\immini`/`tikzpicture`/`\includegraphics`
+ * mà chưa có ảnh đính kèm (`image_url`).
  */
-export function splitSolutionQuick(rawSolution: string): string[] {
-  if (!rawSolution || !rawSolution.trim()) {
-    return [];
+export function detectMissingImage(
+  question: {
+    stem: string;
+    image_url: string | null;
+    options?: McqOptions | TrueFalseOption[] | null;
+  },
+  rawBlockTex?: string | null,
+): boolean {
+  if (question.image_url && question.image_url.trim()) return false;
+
+  if (rawBlockTex && MISSING_IMAGE_TEX_PATTERN.test(rawBlockTex)) {
+    return true;
   }
 
-  const normalized = rawSolution.replace(/\r\n/g, "\n").trim();
-  const lines = normalized.split("\n");
+  const optionsText = Array.isArray(question.options)
+    ? question.options.map((o) => o.text).join(" ")
+    : question.options
+      ? `${question.options.A} ${question.options.B} ${question.options.C} ${question.options.D}`
+      : "";
+  const combined = `${question.stem}\n${optionsText}`;
+
+  if (MISSING_IMAGE_TEX_PATTERN.test(combined)) {
+    return true;
+  }
+
+  return MISSING_IMAGE_TEXT_PATTERNS.some((pattern) => pattern.test(combined));
+}
+
+/**
+ * Trích xuất nguyên văn danh sách từng khối `\begin{ex}...\end{ex}` khớp đúng thứ tự với `parseTexExam`.
+ */
+export function extractRawExBlocks(rawTex: string): string[] {
+  const normalizedInput = (rawTex ?? "").replace(/\r\n/g, "\n");
   const blocks: string[] = [];
-  let buffer: string[] = [];
+  const beginToken = "\\begin{ex}";
+  let cursor = 0;
 
-  let inDoubleDollar = false;
-  let inBracketMath = false;
-  let envDepth = 0;
-
-  const flush = () => {
-    const combined = buffer.join("\n").trim();
-    if (combined) {
-      blocks.push(combined);
-    }
-    buffer = [];
-  };
-
-  const stepBoundaryRegex =
-    /^(?:Bước\s+\d+\s*[:.)]|Ý\s+[a-d]\s*[:.)]|[a-d]\)\s|\+\s)/i;
-
-  for (const line of lines) {
-    const trimmed = line.trim();
-
-    if (!trimmed) {
-      if (!inDoubleDollar && !inBracketMath && envDepth === 0) {
-        flush();
-      } else {
-        buffer.push(line);
-      }
+  while (cursor < normalizedInput.length) {
+    const startIdx = normalizedInput.indexOf(beginToken, cursor);
+    if (startIdx === -1) break;
+    if (isEscaped(normalizedInput, startIdx)) {
+      cursor = startIdx + beginToken.length;
       continue;
     }
-
-    const canBreakHere = !inDoubleDollar && !inBracketMath && envDepth === 0;
-    const isTableLine =
-      trimmed.startsWith('<table class="exam-table">') ||
-      trimmed.includes('<table class="exam-table">');
-
-    if (
-      canBreakHere &&
-      buffer.length > 0 &&
-      (stepBoundaryRegex.test(trimmed) || isTableLine)
-    ) {
-      flush();
-    }
-
-    buffer.push(line);
-
-    // Track math / env balance on this line
-    const ddCount = (line.match(/(?<!\\)\$\$/g) ?? []).length;
-    if (ddCount % 2 === 1) {
-      inDoubleDollar = !inDoubleDollar;
-    }
-    const openBrk = (line.match(/(?<!\\)\\\[/g) ?? []).length;
-    const closeBrk = (line.match(/(?<!\\)\\\]/g) ?? []).length;
-    if (openBrk > closeBrk) inBracketMath = true;
-    else if (closeBrk > openBrk) inBracketMath = false;
-
-    const beginCount = (line.match(/(?<!\\)\\begin\{/g) ?? []).length;
-    const endCount = (line.match(/(?<!\\)\\end\{/g) ?? []).length;
-    envDepth = Math.max(0, envDepth + beginCount - endCount);
-
-    if (
-      isTableLine &&
-      trimmed.endsWith("</table>") &&
-      !inDoubleDollar &&
-      !inBracketMath &&
-      envDepth === 0
-    ) {
-      flush();
-    }
-  }
-
-  flush();
-
-  // If single block still has multiple distinct newline-separated sentences/steps, split safely
-  if (blocks.length === 1 && blocks[0].includes("\n") && !blocks[0].includes("<table")) {
-    const singleLines = blocks[0]
-      .split("\n")
-      .map((l) => l.trim())
-      .filter(Boolean);
-    if (singleLines.length > 1) {
-      // Only split lines if none of them leaves a display math or environment open
-      let balanced = true;
-      let dd = 0;
-      let env = 0;
-      for (const sl of singleLines) {
-        dd += (sl.match(/(?<!\\)\$\$/g) ?? []).length;
-        env += (sl.match(/(?<!\\)\\begin\{/g) ?? []).length;
-        env -= (sl.match(/(?<!\\)\\end\{/g) ?? []).length;
-        if (dd % 2 !== 0 || env !== 0) {
-          balanced = false;
-          break;
-        }
-      }
-      if (balanced) {
-        return singleLines;
-      }
-    }
+    const envEnd = findMatchingEnvironmentEnd(
+      normalizedInput,
+      "ex",
+      startIdx + beginToken.length,
+    );
+    if (!envEnd) break;
+    blocks.push(normalizedInput.slice(startIdx, envEnd.endIndex));
+    cursor = envEnd.endIndex;
   }
 
   return blocks;
+}
+
+/**
+ * Tái tạo mã `.tex` chuẩn `ex_test` từ danh sách câu hỏi hiện tại (fallback khi chưa có `source_tex`).
+ */
+export function reconstructTexFromQuestions(
+  questions: Array<{
+    part_type: QuestionPartType;
+    id6_code: string | null;
+    stem: string;
+    options: McqOptions | TrueFalseOption[] | null;
+    correct_answer: string | null;
+    raw_solution: string | null;
+  }>,
+  title?: string,
+): string {
+  const lines: string[] = [];
+  if (title?.trim()) {
+    lines.push(`\\section*{${title.trim()}}`, "");
+  }
+
+  questions.forEach((q, idx) => {
+    const idComment = q.id6_code ? `%[${q.id6_code}] Câu ${idx + 1}` : `% Câu ${idx + 1}`;
+    lines.push(idComment);
+    lines.push("\\begin{ex}");
+    if (q.stem.trim()) {
+      lines.push(q.stem.trim());
+    }
+
+    if (q.part_type === "mcq") {
+      const opts =
+        q.options && !Array.isArray(q.options)
+          ? q.options
+          : { A: "", B: "", C: "", D: "" };
+      const correct = q.correct_answer?.trim().toUpperCase();
+      lines.push("\\choice");
+      for (const key of ["A", "B", "C", "D"] as const) {
+        const prefix = correct === key ? "\\True " : "";
+        lines.push(`{${prefix}${opts[key] ?? ""}}`);
+      }
+    } else if (q.part_type === "true_false") {
+      const opts = Array.isArray(q.options) ? q.options : [];
+      lines.push("\\choiceTF");
+      for (const id of ["a", "b", "c", "d"] as const) {
+        const item = opts.find((o) => o.id === id);
+        const prefix = item?.answer ? "\\True " : "";
+        lines.push(`{${prefix}${item?.text ?? ""}}`);
+      }
+    } else if (q.part_type === "short_answer") {
+      lines.push(`\\shortans{${q.correct_answer ?? ""}}`);
+    }
+
+    if (q.raw_solution?.trim()) {
+      lines.push("\\loigiai{");
+      lines.push(q.raw_solution.trim());
+      lines.push("}");
+    }
+
+    lines.push("\\end{ex}", "");
+  });
+
+  return lines.join("\n").trim();
 }
 
 /**
@@ -1520,7 +1562,14 @@ export function parseTexExam(rawTex: string): ParsedTexExam {
     }
 
     const stem = cleanLatexFragment(stemRaw, qWarnings);
-    const solutionSteps = rawSolution ? splitSolutionQuick(rawSolution) : [];
+    const solutionSteps = rawSolution
+      ? splitSolutionQuick(rawSolution, partType)
+      : [];
+    const rawTexBlock = normalizedInput.slice(startIdx, envEnd.endIndex);
+    const needsImage = detectMissingImage(
+      { stem, image_url: null, options },
+      rawTexBlock,
+    );
 
     // Deduplicate identical warnings on the same question
     const uniqueWarnings = Array.from(new Set(qWarnings));
@@ -1538,6 +1587,8 @@ export function parseTexExam(rawTex: string): ParsedTexExam {
       topicCode: parsedId6 ? parsedId6.topicCode : null,
       difficulty: parsedId6 ? parsedId6.difficulty : null,
       warnings: uniqueWarnings,
+      rawTex: rawTexBlock,
+      needsImage,
     });
   }
 

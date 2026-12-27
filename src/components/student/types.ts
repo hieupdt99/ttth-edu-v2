@@ -2,6 +2,7 @@ import type {
   FocusLogItem,
   GradeLevel,
   McqOptions,
+  SolutionStep,
   StudentSafeQuestion,
   StudentSafeTrueFalseOption,
   TrueFalseOption,
@@ -113,7 +114,7 @@ export interface SubmissionDetailQuestion {
   teacher_feedback?: string | null;
   essay_images?: SubmissionDetailEssayImage[];
   raw_solution: string | null;
-  solution_steps: string[];
+  solution_steps: SolutionStep[];
 }
 
 export interface SubmissionDetailResponse {

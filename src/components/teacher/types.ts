@@ -8,6 +8,7 @@ import type {
   McqOptions,
   QuestionPartType,
   ScoringConfig,
+  SolutionStep,
   SubmissionStatus,
   TrueFalseOption,
 } from "@/types/database";
@@ -77,7 +78,8 @@ export interface QuestionEditable {
   options: McqOptions | TrueFalseOption[] | null;
   correct_answer: string | null;
   raw_solution: string | null;
-  solution_steps: string[];
+  solution_steps: SolutionStep[];
+  ai_warning?: string | null;
 }
 
 export interface SubmissionListItem {

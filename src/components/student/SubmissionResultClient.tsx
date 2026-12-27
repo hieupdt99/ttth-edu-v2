@@ -17,6 +17,7 @@ import {
   XCircle,
 } from "lucide-react";
 import { MathRenderer } from "@/components/math/MathRenderer";
+import { normalizeSolutionSteps } from "@/lib/latex/steps";
 import {
   DIFFICULTY_LABELS,
   findLessonByCode,
@@ -531,29 +532,39 @@ export function SubmissionResultClient({
                         : "Xem lời giải từng bước"}
                     </button>
 
-                    {solutionOpen && (
-                      <div className="mt-3 space-y-2.5 rounded-xl border border-border bg-background p-4 text-[14.5px] leading-relaxed text-foreground">
-                        {q.solution_steps.length > 0 ? (
-                          <ol className="space-y-2.5">
-                            {q.solution_steps.map((step, idx) => (
-                              <li
-                                key={idx}
-                                className="flex items-start gap-2.5"
-                              >
-                                <span className="mt-0.5 inline-flex h-5 w-5 shrink-0 items-center justify-center rounded-full bg-primary/10 font-mono text-[11px] font-bold text-primary">
-                                  {idx + 1}
-                                </span>
-                                <div className="min-w-0 flex-1">
-                                  <MathRenderer content={step} />
-                                </div>
-                              </li>
-                            ))}
-                          </ol>
-                        ) : q.raw_solution ? (
-                          <MathRenderer content={q.raw_solution} />
-                        ) : null}
-                      </div>
-                    )}
+                    {solutionOpen && (() => {
+                      const normalizedSteps = normalizeSolutionSteps(
+                        q.solution_steps,
+                      );
+                      return (
+                        <div className="mt-3 space-y-2.5 rounded-xl border border-border bg-background p-4 text-[14.5px] leading-relaxed text-foreground">
+                          {normalizedSteps.length > 0 ? (
+                            <ol className="space-y-2.5">
+                              {normalizedSteps.map((step, idx) => (
+                                <li
+                                  key={idx}
+                                  className="flex items-start gap-2.5"
+                                >
+                                  <span className="mt-0.5 inline-flex h-5 w-5 shrink-0 items-center justify-center rounded-full bg-primary/10 font-mono text-[11px] font-bold text-primary">
+                                    {idx + 1}
+                                  </span>
+                                  <div className="min-w-0 flex-1 space-y-0.5">
+                                    {step.title && (
+                                      <p className="text-xs font-semibold text-primary">
+                                        {step.title}
+                                      </p>
+                                    )}
+                                    <MathRenderer content={step.content} />
+                                  </div>
+                                </li>
+                              ))}
+                            </ol>
+                          ) : q.raw_solution ? (
+                            <MathRenderer content={q.raw_solution} />
+                          ) : null}
+                        </div>
+                      );
+                    })()}
                   </div>
                 )}
               </article>

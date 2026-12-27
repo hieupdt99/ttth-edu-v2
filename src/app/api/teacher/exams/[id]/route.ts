@@ -2,12 +2,14 @@ import { NextResponse } from "next/server";
 import { isUuid, requireTeacher } from "../../_auth";
 import { createAdminClient } from "@/lib/supabase/admin";
 import { parseId6, validateId6 } from "@/lib/curriculum/kntt";
+import { normalizeSolutionSteps } from "@/lib/latex/steps";
 import type {
   DifficultyLevel,
   ExamStatus,
   Json,
   QuestionPartType,
   ScoringConfig,
+  SolutionStep,
   TablesUpdate,
 } from "@/types/database";
 
@@ -35,7 +37,7 @@ interface QuestionPatchItem {
   options?: Json | null;
   correct_answer?: string | null;
   raw_solution?: string | null;
-  solution_steps?: string[];
+  solution_steps?: Array<SolutionStep | string>;
 }
 
 export async function GET(_request: Request, context: RouteContext) {
@@ -316,9 +318,7 @@ export async function PATCH(request: Request, context: RouteContext) {
       totalPoints += maxPoints;
 
       const { id6Code, topicCode, difficulty } = normalizeCodeFields(q);
-      const steps = Array.isArray(q.solution_steps)
-        ? q.solution_steps.filter((s): s is string => typeof s === "string")
-        : [];
+      const steps = normalizeSolutionSteps(q.solution_steps);
 
       const rowData = {
         exam_id: id,

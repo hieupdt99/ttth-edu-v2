@@ -4,6 +4,12 @@ import {
   runStructuredInteraction,
   toVietnameseAiError,
 } from "@/lib/ai/gemini";
+import {
+  normalizeSolutionSteps,
+  repairUnbalancedSteps,
+  splitSolutionQuick,
+} from "@/lib/latex/steps";
+import type { QuestionPartType, SolutionStep } from "@/types/database";
 
 export const runtime = "nodejs";
 export const maxDuration = 60;
@@ -13,13 +19,18 @@ const MAX_QUESTIONS = 100;
 
 interface SplitInputQuestion {
   id: string;
-  stem: string;
-  rawSolution: string;
+  type?: QuestionPartType;
+  raw_solution: string;
+}
+
+interface AiSplitStep {
+  title?: unknown;
+  content?: unknown;
 }
 
 interface AiSplitItem {
   id: string;
-  steps: string[];
+  steps: AiSplitStep[];
 }
 
 interface AiSplitPayload {
@@ -37,7 +48,14 @@ const SPLIT_RESPONSE_SCHEMA: Record<string, unknown> = {
           id: { type: "string" },
           steps: {
             type: "array",
-            items: { type: "string" },
+            items: {
+              type: "object",
+              properties: {
+                title: { type: "string" },
+                content: { type: "string" },
+              },
+              required: ["title", "content"],
+            },
           },
         },
         required: ["id", "steps"],
@@ -48,32 +66,79 @@ const SPLIT_RESPONSE_SCHEMA: Record<string, unknown> = {
 };
 
 const SPLIT_SYSTEM_INSTRUCTION = [
-  "Bạn là giáo viên Toán THPT giàu kinh nghiệm, nhiệm vụ là tách lời giải bài toán thành các bước rõ ràng, súc tích để học sinh dễ đọc theo dạng step-by-step.",
-  "QUY TẮC BẮT BUỘC:",
-  "- Viết bằng tiếng Việt chuẩn mực, ngắn gọn, logic; mỗi phần tử trong mảng `steps` là 1 bước độc lập (có thể mở đầu bằng `Bước 1: ...`, `Bước 2: ...`).",
-  "- GIỮ NGUYÊN chính xác toàn bộ công thức và ký hiệu LaTeX (`$...$`, `$$...$$`, `\\ne`, `\\neq`, `\\sqrt`, `\\frac`, `\\left`, `\\right`, `\\begin{aligned}...\\end{aligned}`, v.v.).",
-  "- Nếu lời giải có thẻ bảng HTML `<table>...</table>`, giữ nguyên trọn vẹn trên 1 dòng bên trong bước chứa nó.",
-  "- KHÔNG làm sai lệch phép biến đổi hay kết quả cuối cùng, không bịa thêm dữ kiện ngoài đề/lời giải.",
-  "- Trả về đầy đủ `id` cho từng câu hỏi đã gửi.",
+  "Tách lời giải Toán THPT có sẵn thành JSON `{title, content}`. Không giải lại, không bịa thêm.",
+  "- 2–5 bước có nghĩa sư phạm (nếu lời giải chỉ 1 câu ngắn thì giữ 1–2 bước).",
+  '- `title` ngắn gọn tiếng Việt (vd "Bước 1: Tìm nghiệm đạo hàm", "Bước cuối: Kết luận"). `content` không lặp lại `title`.',
+  '- Câu `true_false`: tách rõ từng mệnh đề `a)`, `b)`, `c)`, `d)` (vd `title`: "Mệnh đề a)".. "Mệnh đề d)", thêm "Phân tích đề bài" nếu có đoạn chung trước `a)`).',
+  "- CẤM cắt ngang `$...$`, `$$...$$`, `\\(...\\)`, `\\[...\\]`, `\\left...\\right`, `\\begin{aligned}...\\end{aligned}`, `\\begin{tabular}...\\end{tabular}`, `<table>...</table>`.",
+  "- Giữ nguyên mọi ký hiệu LaTeX và giữ `<table>...</table>` trên 1 dòng trong bước chứa nó.",
+  "- Giữ đúng `id` ngắn (`Q1`, `Q2`, ...).",
 ].join("\n");
+
+function parsePartType(raw: unknown): QuestionPartType | undefined {
+  if (
+    raw === "mcq" ||
+    raw === "true_false" ||
+    raw === "short_answer" ||
+    raw === "essay"
+  ) {
+    return raw;
+  }
+  return undefined;
+}
 
 function parseSplitQuestion(raw: unknown): SplitInputQuestion | null {
   if (!raw || typeof raw !== "object") return null;
   const obj = raw as Record<string, unknown>;
   const id = typeof obj.id === "string" ? obj.id.trim() : "";
-  const stem = typeof obj.stem === "string" ? obj.stem.trim() : "";
-  const rawSolution =
-    typeof obj.rawSolution === "string" ? obj.rawSolution.trim() : "";
   if (!id) return null;
-  return { id, stem, rawSolution };
+
+  const rawSol =
+    typeof obj.raw_solution === "string"
+      ? obj.raw_solution.trim()
+      : typeof obj.rawSolution === "string"
+        ? obj.rawSolution.trim()
+        : "";
+
+  return {
+    id,
+    type: parsePartType(obj.type ?? obj.partType),
+    raw_solution: rawSol,
+  };
 }
 
-function cleanSteps(rawSteps: unknown): string[] {
-  if (!Array.isArray(rawSteps)) return [];
-  return rawSteps
-    .filter((s): s is string => typeof s === "string")
-    .map((s) => s.trim())
-    .filter((s) => s.length > 0);
+function matchReturnedByShortId(
+  chunk: SplitInputQuestion[],
+  shortIds: string[],
+  returnedItems: AiSplitItem[],
+): Map<string, SolutionStep[]> {
+  const matched = new Map<string, SolutionStep[]>();
+  const shortToOriginal = new Map<string, string>();
+  shortIds.forEach((sid, idx) => {
+    shortToOriginal.set(sid.toUpperCase(), chunk[idx].id);
+    shortToOriginal.set(String(idx + 1), chunk[idx].id);
+    shortToOriginal.set(`CÂU ${idx + 1}`, chunk[idx].id);
+    shortToOriginal.set(chunk[idx].id.toUpperCase(), chunk[idx].id);
+  });
+
+  for (const item of returnedItems) {
+    if (!item || typeof item !== "object") continue;
+    const rawId = typeof item.id === "string" ? item.id.trim() : "";
+    const mappedId = shortToOriginal.get(rawId.toUpperCase());
+    if (mappedId && !matched.has(mappedId)) {
+      matched.set(mappedId, normalizeSolutionSteps(item.steps));
+    }
+  }
+
+  if (matched.size < chunk.length && returnedItems.length === chunk.length) {
+    chunk.forEach((q, idx) => {
+      if (!matched.has(q.id) && returnedItems[idx]) {
+        matched.set(q.id, normalizeSolutionSteps(returnedItems[idx].steps));
+      }
+    });
+  }
+
+  return matched;
 }
 
 export async function POST(req: NextRequest) {
@@ -124,37 +189,49 @@ export async function POST(req: NextRequest) {
       }
       questions.push(parsed);
     }
-  } else if (typeof payload.rawSolution === "string") {
+  } else if (
+    typeof payload.raw_solution === "string" ||
+    typeof payload.rawSolution === "string"
+  ) {
     isSingleShorthand = true;
     const id =
       typeof payload.id === "string" && payload.id.trim()
         ? payload.id.trim()
         : "single";
-    const stem = typeof payload.stem === "string" ? payload.stem.trim() : "";
-    const rawSolution = payload.rawSolution.trim();
+    const rawSolution = (
+      typeof payload.raw_solution === "string"
+        ? payload.raw_solution
+        : (payload.rawSolution as string)
+    ).trim();
     if (!rawSolution) {
       return NextResponse.json(
-        { error: "Nội dung lời giải `rawSolution` không được để trống." },
+        { error: "Nội dung lời giải `raw_solution` không được để trống." },
         { status: 400 },
       );
     }
-    questions = [{ id, stem, rawSolution }];
+    questions = [
+      {
+        id,
+        type: parsePartType(payload.type ?? payload.partType),
+        raw_solution: rawSolution,
+      },
+    ];
   } else {
     return NextResponse.json(
       {
         error:
-          "Vui lòng gửi mảng `questions` hoặc cặp `{ stem, rawSolution }`.",
+          "Vui lòng gửi mảng `questions` hoặc cặp `{ id, type, raw_solution }`.",
       },
       { status: 400 },
     );
   }
 
   try {
-    const resultMap = new Map<string, string[]>();
+    const resultMap = new Map<string, SolutionStep[]>();
     const nonEmptyQuestions: SplitInputQuestion[] = [];
 
     for (const q of questions) {
-      if (!q.rawSolution) {
+      if (!q.raw_solution) {
         resultMap.set(q.id, []);
       } else {
         nonEmptyQuestions.push(q);
@@ -163,34 +240,34 @@ export async function POST(req: NextRequest) {
 
     for (let i = 0; i < nonEmptyQuestions.length; i += CHUNK_SIZE) {
       const chunk = nonEmptyQuestions.slice(i, i + CHUNK_SIZE);
+      const shortIds = chunk.map((_, idx) => `Q${idx + 1}`);
       const formattedChunk = chunk
         .map((q, idx) =>
-          [
-            `--- Câu ${idx + 1} (id: ${q.id}) ---`,
-            q.stem ? `Đề bài: ${q.stem}` : "",
-            `Lời giải gốc:\n${q.rawSolution}`,
-          ]
-            .filter(Boolean)
-            .join("\n"),
+          `[${shortIds[idx]} | ${q.type ?? "unknown"}]\n${q.raw_solution}`,
         )
         .join("\n\n");
 
+      const maxOutputTokens = Math.min(4096, Math.max(1200, chunk.length * 650));
+
       const { data } = await runStructuredInteraction<AiSplitPayload>({
         systemInstruction: SPLIT_SYSTEM_INSTRUCTION,
-        input: `Hãy tách lời giải thành từng bước cho ${chunk.length} câu hỏi sau:\n\n${formattedChunk}`,
+        input: `Tách ${chunk.length} lời giải (${shortIds.join(", ")}):\n\n${formattedChunk}`,
         schema: SPLIT_RESPONSE_SCHEMA,
+        preferFastModel: true,
+        thinkingLevel: "minimal",
+        maxOutputTokens,
       });
 
       const returnedItems = Array.isArray(data?.results) ? data.results : [];
-      const returnedById = new Map<string, string[]>();
-      for (const item of returnedItems) {
-        if (item && typeof item.id === "string") {
-          returnedById.set(item.id.trim(), cleanSteps(item.steps));
-        }
-      }
+      const matchedById = matchReturnedByShortId(chunk, shortIds, returnedItems);
 
       for (const q of chunk) {
-        resultMap.set(q.id, returnedById.get(q.id) ?? []);
+        const aiSteps = matchedById.get(q.id) ?? [];
+        const repaired =
+          aiSteps.length > 0
+            ? repairUnbalancedSteps(aiSteps, q.raw_solution, q.type)
+            : splitSolutionQuick(q.raw_solution, q.type);
+        resultMap.set(q.id, repaired);
       }
     }
 

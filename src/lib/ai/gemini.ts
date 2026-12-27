@@ -37,6 +37,7 @@ export interface StructuredInteractionOptions {
   schema: Record<string, unknown>;
   maxOutputTokens?: number;
   thinkingLevel?: "minimal" | "low" | "medium" | "high";
+  preferFastModel?: boolean;
 }
 
 export interface StructuredInteractionResult<T> {
@@ -65,14 +66,22 @@ function getGeminiClient(): GoogleGenAI {
   return new GoogleGenAI({ apiKey });
 }
 
-function resolveModels(): string[] {
+function resolveModels(preferFastModel = false): string[] {
   const envModel = process.env.GEMINI_MODEL?.trim();
   const isDeprecated =
     envModel !== undefined &&
     DEPRECATED_MODEL_PREFIXES.some((prefix) => envModel.startsWith(prefix));
-
   const primary =
     envModel && !isDeprecated ? envModel : DEFAULT_PRIMARY_MODEL;
+
+  if (preferFastModel) {
+    const envFast = process.env.GEMINI_FAST_MODEL?.trim();
+    const isFastDeprecated =
+      envFast !== undefined &&
+      DEPRECATED_MODEL_PREFIXES.some((prefix) => envFast.startsWith(prefix));
+    const fast = envFast && !isFastDeprecated ? envFast : FALLBACK_MODEL;
+    return fast === primary ? [fast] : [fast, primary];
+  }
 
   return primary === FALLBACK_MODEL ? [primary] : [primary, FALLBACK_MODEL];
 }
@@ -214,7 +223,7 @@ export async function runStructuredInteraction<T>(
   options: StructuredInteractionOptions,
 ): Promise<StructuredInteractionResult<T>> {
   const ai = getGeminiClient();
-  const models = resolveModels();
+  const models = resolveModels(options.preferFastModel);
   let lastError: unknown = null;
 
   for (let mIdx = 0; mIdx < models.length; mIdx += 1) {

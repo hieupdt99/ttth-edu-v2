@@ -66,7 +66,20 @@ export async function POST(request: Request) {
     }
 
     preloadedProfile = profileByUsername;
-    email = studentUsernameToEmail(normalizedUsername);
+    if (profileByUsername.role === "teacher") {
+      const { data: authUserRes, error: authUserError } =
+        await admin.auth.admin.getUserById(profileByUsername.id);
+      const teacherEmail = authUserRes?.user?.email?.trim().toLowerCase();
+      if (authUserError || !teacherEmail) {
+        return NextResponse.json(
+          { error: "Sai tài khoản hoặc mật khẩu." },
+          { status: 401 },
+        );
+      }
+      email = teacherEmail;
+    } else {
+      email = studentUsernameToEmail(normalizedUsername);
+    }
   }
 
   const supabase = await createClient();

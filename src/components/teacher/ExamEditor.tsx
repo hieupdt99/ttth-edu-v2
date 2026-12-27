@@ -4,38 +4,36 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 import Link from "next/link";
 import {
   AlertCircle,
-  ArrowLeft,
   BarChart3,
   CheckCircle2,
-  Eye,
-  EyeOff,
-  ImagePlus,
+  Code2,
+  Copy,
   Loader2,
   Lock,
   Plus,
   Save,
-  Scissors,
   Send,
+  Settings,
   Sparkles,
-  Trash2,
   X,
 } from "lucide-react";
 import {
-  DIFFICULTY_LABELS,
-  buildId6,
-  findLessonByCode,
-  getKnttChapters,
-  parseId6,
-  validateId6,
-} from "@/lib/curriculum/kntt";
-import { splitSolutionQuick } from "@/lib/latex/parser";
-import { MathRenderer } from "@/components/math/MathRenderer";
+  detectMissingImage,
+  extractRawExBlocks,
+  normalizeSolutionSteps,
+  parseTexExam,
+  reconstructTexFromQuestions,
+} from "@/lib/latex/parser";
+import { compressImageToBlob } from "@/lib/image-compress";
+import { runWithConcurrency } from "@/lib/async-pool";
+import { validateId6 } from "@/lib/curriculum/kntt";
 import type {
   DifficultyLevel,
   ExamStatus,
   GradeLevel,
   McqOptions,
   QuestionPartType,
+  SolutionStep,
   TrueFalseOption,
 } from "@/types/database";
 import type { QuestionEditable } from "./types";
@@ -45,6 +43,7 @@ import {
   fromDatetimeLocalValue,
   toDatetimeLocalValue,
 } from "./format";
+import { ExamQuestionCard } from "./ExamQuestionCard";
 
 interface ExamEditorProps {
   examId: string;
@@ -63,7 +62,37 @@ interface RawExamQuestion {
   options: McqOptions | TrueFalseOption[] | null;
   correct_answer: string | null;
   raw_solution: string | null;
-  solution_steps: string[] | null;
+  solution_steps: unknown;
+}
+
+type FilterKey =
+  | "all"
+  | "mcq"
+  | "true_false"
+  | "short_answer"
+  | "essay"
+  | "missing_image"
+  | "unsplit"
+  | "unclassified";
+
+const AI_CLIENT_CHUNK_SIZE = 6;
+const SPLIT_CHUNK_SIZE = 5;
+const SPLIT_CONCURRENCY = 3;
+
+function getSourceTexStorageKey(examId: string): string {
+  return `ttth_v2_source_tex_${examId}`;
+}
+
+function formatTimeHHMM(dateOrIso: Date | string | null | undefined): string {
+  if (!dateOrIso) return "";
+  const d = typeof dateOrIso === "string" ? new Date(dateOrIso) : dateOrIso;
+  if (Number.isNaN(d.getTime())) return "";
+  return new Intl.DateTimeFormat("vi-VN", {
+    timeZone: "Asia/Ho_Chi_Minh",
+    hour: "2-digit",
+    minute: "2-digit",
+    hour12: false,
+  }).format(d);
 }
 
 function defaultMcqOptions(): McqOptions {
@@ -79,651 +108,34 @@ function defaultTrueFalseOptions(): TrueFalseOption[] {
   ];
 }
 
-function QuestionCard({
-  question,
-  index,
-  defaultGrade,
-  onChange,
-  onDelete,
-  onAiClassify,
-  onAiSplit,
-  busyAi,
-  uploadingImage,
-  onUploadImage,
-}: {
-  question: QuestionEditable;
-  index: number;
-  defaultGrade: GradeLevel;
-  onChange: (next: QuestionEditable) => void;
-  onDelete: () => void;
-  onAiClassify: () => void;
-  onAiSplit: () => void;
-  busyAi: boolean;
-  uploadingImage: boolean;
-  onUploadImage: (file: File) => void;
-}) {
-  const [showPreview, setShowPreview] = useState(true);
-  const [id6Input, setId6Input] = useState(question.id6_code ?? "");
-
-  // Derived cascading selector state from topic_code / difficulty
-  const parsedLesson = useMemo(
-    () => (question.topic_code ? findLessonByCode(question.topic_code) : null),
-    [question.topic_code],
-  );
-  const [selGrade, setSelGrade] = useState<GradeLevel>(
-    parsedLesson?.grade ?? defaultGrade,
-  );
-  const [selChapter, setSelChapter] = useState<number>(
-    parsedLesson?.chapterNumber ?? 0,
-  );
-
-  // Keep 2-way sync when parent updates id6_code (e.g., from AI classify)
-  useEffect(() => {
-    setId6Input(question.id6_code ?? "");
-    const lesson = question.topic_code
-      ? findLessonByCode(question.topic_code)
-      : null;
-    if (lesson) {
-      setSelGrade(lesson.grade);
-      setSelChapter(lesson.chapterNumber);
-    }
-  }, [question.id6_code, question.topic_code]);
-
-  const chapters = useMemo(() => getKnttChapters(selGrade), [selGrade]);
-  const lessonsInChapter = useMemo(() => {
-    const grp = chapters.find((c) => c.chapterNumber === selChapter);
-    return grp?.lessons ?? [];
-  }, [chapters, selChapter]);
-
-  const id6Valid =
-    !id6Input.trim() || validateId6(id6Input.trim().toUpperCase());
-
-  function handleId6Typing(val: string) {
-    const upper = val.toUpperCase().slice(0, 6);
-    setId6Input(upper);
-    if (upper.trim() === "") {
-      onChange({ ...question, id6_code: null, topic_code: null, difficulty: null });
-      return;
-    }
-    if (validateId6(upper)) {
-      const parsed = parseId6(upper);
-      if (parsed) {
-        setSelGrade(parsed.grade);
-        setSelChapter(parsed.chapterNumber);
-        onChange({
-          ...question,
-          id6_code: parsed.id6,
-          topic_code: parsed.topicCode,
-          difficulty: parsed.difficulty,
-        });
-      }
-    }
-  }
-
-  function handleSelectLesson(topicCode: string) {
-    if (!topicCode) {
-      setId6Input("");
-      onChange({ ...question, topic_code: null, id6_code: null });
-      return;
-    }
-    const diff: DifficultyLevel = question.difficulty ?? "B";
-    const built = buildId6(topicCode, diff);
-    setId6Input(built ?? "");
-    onChange({
-      ...question,
-      topic_code: topicCode,
-      difficulty: diff,
-      id6_code: built,
-    });
-  }
-
-  function handleSelectDifficulty(diff: DifficultyLevel) {
-    if (question.topic_code) {
-      const built = buildId6(question.topic_code, diff);
-      setId6Input(built ?? "");
-      onChange({ ...question, difficulty: diff, id6_code: built });
-    } else {
-      onChange({ ...question, difficulty: diff });
-    }
-  }
-
-  function handlePartChange(nextPart: QuestionPartType) {
-    let nextOptions: McqOptions | TrueFalseOption[] | null = null;
-    let nextAnswer = question.correct_answer;
-    if (nextPart === "mcq") {
-      nextOptions =
-        question.options && !Array.isArray(question.options)
-          ? question.options
-          : defaultMcqOptions();
-      nextAnswer =
-        nextAnswer && ["A", "B", "C", "D"].includes(nextAnswer.toUpperCase())
-          ? nextAnswer.toUpperCase()
-          : "A";
-    } else if (nextPart === "true_false") {
-      nextOptions = Array.isArray(question.options)
-        ? question.options
-        : defaultTrueFalseOptions();
-      nextAnswer = null;
-    } else if (nextPart === "short_answer") {
-      nextOptions = null;
-    } else {
-      nextOptions = null;
-      nextAnswer = null;
-    }
-    onChange({
-      ...question,
-      part_type: nextPart,
-      max_points: DEFAULT_POINTS_BY_PART[nextPart],
-      options: nextOptions,
-      correct_answer: nextAnswer,
-    });
-  }
-
-  function handlePasteImage(e: React.ClipboardEvent) {
-    const items = e.clipboardData?.items;
-    if (!items) return;
-    for (let i = 0; i < items.length; i++) {
-      const item = items[i];
-      if (item.type.startsWith("image/")) {
-        const file = item.getAsFile();
-        if (file) {
-          e.preventDefault();
-          onUploadImage(file);
-          return;
-        }
-      }
-    }
-  }
-
-  function handleQuickSplit() {
-    if (!question.raw_solution?.trim()) return;
-    const steps = splitSolutionQuick(question.raw_solution);
-    onChange({ ...question, solution_steps: steps });
-  }
-
-  const mcqOpts =
-    question.part_type === "mcq"
-      ? question.options && !Array.isArray(question.options)
-        ? question.options
-        : defaultMcqOptions()
-      : null;
-  const tfOpts =
-    question.part_type === "true_false"
-      ? Array.isArray(question.options)
-        ? question.options
-        : defaultTrueFalseOptions()
-      : null;
-
-  return (
-    <article
-      onPaste={handlePasteImage}
-      className="space-y-4 rounded-xl border border-border bg-card p-5"
-    >
-      {/* Question Header Row */}
-      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border pb-3">
-        <div className="flex flex-wrap items-center gap-2">
-          <span className="rounded-lg bg-primary px-2.5 py-1 font-mono text-xs font-semibold tabular-nums text-on-primary">
-            Câu {index + 1}
-          </span>
-          <select
-            aria-label={`Loại câu hỏi ${index + 1}`}
-            value={question.part_type}
-            onChange={(e) =>
-              handlePartChange(e.target.value as QuestionPartType)
-            }
-            className="rounded-lg border border-border bg-background px-2.5 py-1 text-xs font-medium text-foreground"
-          >
-            {(Object.keys(PART_TYPE_LABELS) as QuestionPartType[]).map((pt) => (
-              <option key={pt} value={pt}>
-                {PART_TYPE_LABELS[pt]}
-              </option>
-            ))}
-          </select>
-
-          <div className="flex items-center gap-1 text-xs text-muted-foreground">
-            <span>Điểm:</span>
-            <input
-              type="number"
-              step="0.25"
-              min={0}
-              max={10}
-              value={question.max_points}
-              onChange={(e) =>
-                onChange({
-                  ...question,
-                  max_points: Math.max(0, Number(e.target.value) || 0),
-                })
-              }
-              className="w-16 rounded-md border border-border bg-background px-2 py-1 font-mono text-xs font-semibold tabular-nums text-foreground"
-            />
-          </div>
-        </div>
-
-        <div className="flex flex-wrap items-center gap-1.5">
-          <button
-            type="button"
-            disabled={busyAi}
-            onClick={onAiClassify}
-            className="inline-flex items-center gap-1 rounded-lg border border-secondary/40 bg-sky-50 px-2.5 py-1 text-xs font-medium text-primary hover:bg-sky-100 disabled:opacity-50"
-          >
-            {busyAi ? (
-              <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
-            ) : (
-              <Sparkles className="h-3.5 w-3.5 text-secondary" aria-hidden="true" />
-            )}
-            <span>AI phân loại</span>
-          </button>
-          <button
-            type="button"
-            onClick={() => setShowPreview((p) => !p)}
-            className="inline-flex items-center gap-1 rounded-lg border border-border bg-card px-2.5 py-1 text-xs font-medium text-foreground hover:bg-muted"
-          >
-            {showPreview ? (
-              <EyeOff className="h-3.5 w-3.5" aria-hidden="true" />
-            ) : (
-              <Eye className="h-3.5 w-3.5" aria-hidden="true" />
-            )}
-            <span>{showPreview ? "Ẩn xem trước" : "Xem trước"}</span>
-          </button>
-          <button
-            type="button"
-            onClick={onDelete}
-            aria-label={`Xóa câu ${index + 1}`}
-            className="inline-flex items-center gap-1 rounded-lg px-2 py-1 text-xs font-medium text-destructive hover:bg-destructive-soft"
-          >
-            <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
-          </button>
-        </div>
-      </div>
-
-      {/* Cascading KNTT 79-Lesson Selector <-> 6-char ID (2-way sync) */}
-      <div className="grid grid-cols-1 gap-2 rounded-lg border border-border bg-background p-3 sm:grid-cols-2 lg:grid-cols-12">
-        <div className="lg:col-span-2">
-          <label className="mb-1 block text-[11px] font-medium text-muted-foreground">
-            Khối
-          </label>
-          <select
-            value={selGrade}
-            onChange={(e) => {
-              const g = Number(e.target.value) as GradeLevel;
-              setSelGrade(g);
-              setSelChapter(0);
-            }}
-            className="w-full rounded-md border border-border bg-card px-2 py-1.5 text-xs text-foreground"
-          >
-            <option value={10}>Lớp 10</option>
-            <option value={11}>Lớp 11</option>
-            <option value={12}>Lớp 12</option>
-          </select>
-        </div>
-
-        <div className="lg:col-span-3">
-          <label className="mb-1 block text-[11px] font-medium text-muted-foreground">
-            Chương
-          </label>
-          <select
-            value={selChapter}
-            onChange={(e) => setSelChapter(Number(e.target.value))}
-            className="w-full rounded-md border border-border bg-card px-2 py-1.5 text-xs text-foreground"
-          >
-            <option value={0}>-- Chọn chương --</option>
-            {chapters.map((ch) => (
-              <option key={ch.chapterNumber} value={ch.chapterNumber}>
-                Chương {ch.chapterRoman}: {ch.chapterTitle}
-              </option>
-            ))}
-          </select>
-        </div>
-
-        <div className="lg:col-span-3">
-          <label className="mb-1 block text-[11px] font-medium text-muted-foreground">
-            Bài học (KNTT)
-          </label>
-          <select
-            value={question.topic_code ?? ""}
-            onChange={(e) => handleSelectLesson(e.target.value)}
-            className="w-full rounded-md border border-border bg-card px-2 py-1.5 text-xs text-foreground"
-          >
-            <option value="">-- Chọn bài --</option>
-            {lessonsInChapter.map((lesson) => (
-              <option key={lesson.code} value={lesson.code}>
-                {lesson.code} — {lesson.title}
-              </option>
-            ))}
-          </select>
-        </div>
-
-        <div className="lg:col-span-2">
-          <label className="mb-1 block text-[11px] font-medium text-muted-foreground">
-            Mức độ
-          </label>
-          <select
-            value={question.difficulty ?? ""}
-            onChange={(e) => {
-              const v = e.target.value as DifficultyLevel | "";
-              if (v === "B" || v === "H" || v === "V") {
-                handleSelectDifficulty(v);
-              }
-            }}
-            className="w-full rounded-md border border-border bg-card px-2 py-1.5 text-xs text-foreground"
-          >
-            <option value="">-- Mức độ --</option>
-            {(["B", "H", "V"] as DifficultyLevel[]).map((d) => (
-              <option key={d} value={d}>
-                {d} — {DIFFICULTY_LABELS[d]}
-              </option>
-            ))}
-          </select>
-        </div>
-
-        <div className="lg:col-span-2">
-          <label className="mb-1 block text-[11px] font-medium text-muted-foreground">
-            Mã ID 6 ký tự
-          </label>
-          <input
-            type="text"
-            maxLength={6}
-            value={id6Input}
-            onChange={(e) => handleId6Typing(e.target.value)}
-            placeholder="2D101B"
-            className={`w-full rounded-md border bg-card px-2 py-1.5 font-mono text-xs font-semibold uppercase tabular-nums ${
-              id6Valid
-                ? "border-border text-primary"
-                : "border-destructive text-destructive"
-            }`}
-          />
-          {!id6Valid && (
-            <p className="mt-0.5 text-[10px] text-destructive">Mã không hợp lệ</p>
-          )}
-        </div>
-      </div>
-
-      {/* Stem + Live MathRenderer Preview */}
-      <div className="grid grid-cols-1 gap-3 lg:grid-cols-2">
-        <div className={showPreview ? "" : "lg:col-span-2"}>
-          <div className="mb-1 flex items-center justify-between">
-            <label className="text-xs font-medium text-foreground">
-              Nội dung câu hỏi (dán Ctrl+V ảnh trực tiếp vào thẻ để tải lên)
-            </label>
-            <label className="inline-flex cursor-pointer items-center gap-1 rounded-md border border-border bg-background px-2 py-0.5 text-[11px] font-medium text-foreground hover:bg-muted">
-              {uploadingImage ? (
-                <Loader2 className="h-3 w-3 animate-spin" aria-hidden="true" />
-              ) : (
-                <ImagePlus className="h-3 w-3 text-secondary" aria-hidden="true" />
-              )}
-              <span>Tải ảnh đề</span>
-              <input
-                type="file"
-                accept="image/png,image/jpeg,image/webp,image/gif"
-                className="hidden"
-                onChange={(e) => {
-                  const file = e.target.files?.[0];
-                  if (file) onUploadImage(file);
-                  e.target.value = "";
-                }}
-              />
-            </label>
-          </div>
-          <textarea
-            rows={4}
-            value={question.stem}
-            onChange={(e) => onChange({ ...question, stem: e.target.value })}
-            className="w-full rounded-lg border border-border bg-background p-2.5 font-mono text-xs leading-relaxed text-foreground"
-          />
-        </div>
-
-        {showPreview && (
-          <div className="rounded-lg border border-border bg-background p-3">
-            <p className="mb-1 text-[11px] font-medium text-muted-foreground">
-              Xem trước KaTeX
-            </p>
-            <div className="text-sm leading-relaxed text-foreground">
-              <MathRenderer content={question.stem} />
-            </div>
-          </div>
-        )}
-      </div>
-
-      {/* Attached Question Image */}
-      {question.image_url && (
-        <div className="flex items-start gap-3 rounded-lg border border-border bg-background p-2.5">
-          {/* eslint-disable-next-line @next/next/no-img-element */}
-          <img
-            src={question.image_url}
-            alt={`Hình câu ${index + 1}`}
-            className="max-h-36 rounded border border-border bg-white object-contain"
-          />
-          <button
-            type="button"
-            onClick={() => onChange({ ...question, image_url: null })}
-            className="inline-flex items-center gap-1 rounded-md px-2 py-1 text-xs font-medium text-destructive hover:bg-destructive-soft"
-          >
-            <X className="h-3.5 w-3.5" aria-hidden="true" />
-            <span>Gỡ ảnh</span>
-          </button>
-        </div>
-      )}
-
-      {/* Part-specific Options & Correct Answer */}
-      {question.part_type === "mcq" && mcqOpts && (
-        <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
-          {(["A", "B", "C", "D"] as const).map((letter) => {
-            const isCorrect =
-              question.correct_answer?.toUpperCase() === letter;
-            return (
-              <div
-                key={letter}
-                className={`flex items-center gap-2 rounded-lg border p-2 ${
-                  isCorrect
-                    ? "border-success bg-success-soft/50"
-                    : "border-border bg-background"
-                }`}
-              >
-                <button
-                  type="button"
-                  onClick={() =>
-                    onChange({ ...question, correct_answer: letter })
-                  }
-                  className={`flex h-7 w-7 shrink-0 items-center justify-center rounded-md font-mono text-xs font-bold ${
-                    isCorrect
-                      ? "bg-success text-white"
-                      : "bg-card text-foreground border border-border"
-                  }`}
-                  title={`Chọn ${letter} là đáp án đúng`}
-                >
-                  {letter}
-                </button>
-                <input
-                  type="text"
-                  value={mcqOpts[letter]}
-                  onChange={(e) =>
-                    onChange({
-                      ...question,
-                      options: { ...mcqOpts, [letter]: e.target.value },
-                    })
-                  }
-                  placeholder={`Phương án ${letter}`}
-                  className="min-w-0 flex-1 rounded-md border border-border bg-card px-2 py-1 font-mono text-xs text-foreground"
-                />
-              </div>
-            );
-          })}
-        </div>
-      )}
-
-      {question.part_type === "true_false" && tfOpts && (
-        <div className="space-y-2">
-          {tfOpts.map((item, optIdx) => (
-            <div
-              key={item.id}
-              className="flex flex-wrap items-center gap-2 rounded-lg border border-border bg-background p-2"
-            >
-              <span className="w-6 text-center font-mono text-xs font-bold text-primary">
-                {item.id})
-              </span>
-              <input
-                type="text"
-                value={item.text}
-                onChange={(e) => {
-                  const next = tfOpts.map((o, k) =>
-                    k === optIdx ? { ...o, text: e.target.value } : o,
-                  );
-                  onChange({ ...question, options: next });
-                }}
-                placeholder={`Mệnh đề ${item.id}`}
-                className="min-w-[200px] flex-1 rounded-md border border-border bg-card px-2.5 py-1.5 font-mono text-xs text-foreground"
-              />
-              <button
-                type="button"
-                onClick={() => {
-                  const next = tfOpts.map((o, k) =>
-                    k === optIdx ? { ...o, answer: true } : o,
-                  );
-                  onChange({ ...question, options: next });
-                }}
-                className={`rounded-md px-2.5 py-1 text-xs font-medium ${
-                  item.answer
-                    ? "bg-success text-white"
-                    : "border border-border bg-card text-muted-foreground"
-                }`}
-              >
-                Đúng
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  const next = tfOpts.map((o, k) =>
-                    k === optIdx ? { ...o, answer: false } : o,
-                  );
-                  onChange({ ...question, options: next });
-                }}
-                className={`rounded-md px-2.5 py-1 text-xs font-medium ${
-                  !item.answer
-                    ? "bg-destructive text-white"
-                    : "border border-border bg-card text-muted-foreground"
-                }`}
-              >
-                Sai
-              </button>
-            </div>
-          ))}
-        </div>
-      )}
-
-      {question.part_type === "short_answer" && (
-        <div className="flex items-center gap-3">
-          <label className="text-xs font-semibold text-foreground">
-            Đáp án ngắn chuẩn:
-          </label>
-          <input
-            type="text"
-            value={question.correct_answer ?? ""}
-            onChange={(e) =>
-              onChange({ ...question, correct_answer: e.target.value })
-            }
-            placeholder="Ví dụ: 1,5 hoặc -2"
-            className="w-48 rounded-lg border border-success/50 bg-success-soft/40 px-3 py-1.5 font-mono text-sm font-semibold text-foreground"
-          />
-        </div>
-      )}
-
-      {/* Raw Solution + Step-by-Step Solution */}
-      <div className="space-y-2 border-t border-border pt-3">
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <label className="text-xs font-semibold text-foreground">
-            Lời giải gốc (\loigiai)
-          </label>
-          <div className="flex flex-wrap items-center gap-1.5">
-            <button
-              type="button"
-              onClick={handleQuickSplit}
-              disabled={!question.raw_solution?.trim()}
-              className="inline-flex items-center gap-1 rounded-md border border-border bg-card px-2 py-1 text-[11px] font-medium text-foreground hover:bg-muted disabled:opacity-50"
-            >
-              <Scissors className="h-3 w-3" aria-hidden="true" />
-              <span>Tách nhanh theo quy tắc</span>
-            </button>
-            <button
-              type="button"
-              disabled={busyAi || !question.raw_solution?.trim()}
-              onClick={onAiSplit}
-              className="inline-flex items-center gap-1 rounded-md border border-secondary/40 bg-sky-50 px-2 py-1 text-[11px] font-medium text-primary hover:bg-sky-100 disabled:opacity-50"
-            >
-              <Sparkles className="h-3 w-3 text-secondary" aria-hidden="true" />
-              <span>AI tách bước</span>
-            </button>
-          </div>
-        </div>
-        <textarea
-          rows={2}
-          value={question.raw_solution ?? ""}
-          onChange={(e) =>
-            onChange({ ...question, raw_solution: e.target.value })
-          }
-          placeholder="Nhập lời giải gốc hoặc để trống..."
-          className="w-full rounded-lg border border-border bg-background p-2 font-mono text-xs text-foreground"
-        />
-
-        {question.solution_steps.length > 0 && (
-          <div className="space-y-1.5">
-            <p className="text-[11px] font-medium text-muted-foreground">
-              Các bước lời giải ({question.solution_steps.length} bước):
-            </p>
-            {question.solution_steps.map((step, sIdx) => (
-              <div key={sIdx} className="flex items-start gap-2">
-                <span className="mt-1.5 shrink-0 font-mono text-[11px] font-semibold text-primary">
-                  B{sIdx + 1}
-                </span>
-                <textarea
-                  rows={1}
-                  value={step}
-                  onChange={(e) => {
-                    const next = question.solution_steps.map((s, k) =>
-                      k === sIdx ? e.target.value : s,
-                    );
-                    onChange({ ...question, solution_steps: next });
-                  }}
-                  className="flex-1 rounded-md border border-border bg-background px-2 py-1 font-mono text-xs text-foreground"
-                />
-                <button
-                  type="button"
-                  aria-label="Xóa bước"
-                  onClick={() => {
-                    const next = question.solution_steps.filter(
-                      (_, k) => k !== sIdx,
-                    );
-                    onChange({ ...question, solution_steps: next });
-                  }}
-                  className="mt-1 rounded p-1 text-destructive hover:bg-destructive-soft"
-                >
-                  <X className="h-3.5 w-3.5" aria-hidden="true" />
-                </button>
-              </div>
-            ))}
-          </div>
-        )}
-        <button
-          type="button"
-          onClick={() =>
-            onChange({
-              ...question,
-              solution_steps: [...question.solution_steps, ""],
-            })
-          }
-          className="text-[11px] font-medium text-secondary hover:underline"
-        >
-          + Thêm bước lời giải
-        </button>
-      </div>
-    </article>
-  );
+function mapRawQuestion(q: RawExamQuestion): QuestionEditable {
+  return {
+    id: q.id,
+    localId: q.id,
+    order_index: q.order_index,
+    part_type: q.part_type,
+    max_points: Number(q.max_points ?? 0.25),
+    topic_code: q.topic_code,
+    difficulty: q.difficulty,
+    id6_code: q.id6_code,
+    stem: q.stem,
+    image_url: q.image_url,
+    options: q.options,
+    correct_answer: q.correct_answer,
+    raw_solution: q.raw_solution,
+    solution_steps: normalizeSolutionSteps(q.solution_steps),
+    ai_warning: null,
+  };
 }
-
-const AI_CLIENT_CHUNK_SIZE = 6;
 
 export function ExamEditor({ examId }: ExamEditorProps) {
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
+  const [isDirty, setIsDirty] = useState(false);
+  const [lastSavedAt, setLastSavedAt] = useState<string | null>(null);
+  const [showSettings, setShowSettings] = useState(false);
+  const [activeFilter, setActiveFilter] = useState<FilterKey>("all");
+
   const [batchAiBusy, setBatchAiBusy] = useState(false);
   const [batchAiProgress, setBatchAiProgress] = useState<{
     label: string;
@@ -736,6 +148,15 @@ export function ExamEditor({ examId }: ExamEditorProps) {
   );
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
+
+  // Source TeX cached locally (never stored in mock_exams so students cannot read it)
+  const [sourceTex, setSourceTex] = useState<string>("");
+  const [fullTexModalOpen, setFullTexModalOpen] = useState(false);
+  const [fullTexDraft, setFullTexDraft] = useState("");
+  const [viewTexTarget, setViewTexTarget] = useState<{
+    label: string;
+    content: string;
+  } | null>(null);
 
   // Exam metadata
   const [title, setTitle] = useState("");
@@ -753,7 +174,9 @@ export function ExamEditor({ examId }: ExamEditorProps) {
     setLoading(true);
     setError(null);
     try {
-      const res = await fetch(`/api/teacher/exams/${examId}`);
+      const res = await fetch(`/api/teacher/exams/${examId}`, {
+        cache: "no-store",
+      });
       const data = (await res.json()) as {
         exam?: {
           title: string;
@@ -764,6 +187,8 @@ export function ExamEditor({ examId }: ExamEditorProps) {
           open_at: string | null;
           close_at: string | null;
           enable_proctoring: boolean;
+          updated_at?: string;
+          created_at?: string;
         };
         questions?: RawExamQuestion[];
         error?: string;
@@ -773,37 +198,30 @@ export function ExamEditor({ examId }: ExamEditorProps) {
       }
       setTitle(data.exam.title);
       setGrade(
-        data.exam.grade === 10 || data.exam.grade === 11 || data.exam.grade === 12
+        data.exam.grade === 10 ||
+          data.exam.grade === 11 ||
+          data.exam.grade === 12
           ? data.exam.grade
           : 12,
       );
       setDurationMinutes(String(data.exam.duration_minutes));
       setStatus(data.exam.status);
-      setMaxAttempts(data.exam.max_attempts ? String(data.exam.max_attempts) : "");
+      setMaxAttempts(
+        data.exam.max_attempts ? String(data.exam.max_attempts) : "",
+      );
       setOpenAt(toDatetimeLocalValue(data.exam.open_at));
       setCloseAt(toDatetimeLocalValue(data.exam.close_at));
       setEnableProctoring(data.exam.enable_proctoring);
+      setLastSavedAt(data.exam.updated_at ?? data.exam.created_at ?? null);
+      setQuestions((data.questions ?? []).map(mapRawQuestion));
+      setIsDirty(false);
 
-      setQuestions(
-        (data.questions ?? []).map((q) => ({
-          id: q.id,
-          localId: q.id,
-          order_index: q.order_index,
-          part_type: q.part_type,
-          max_points: Number(q.max_points ?? 0.25),
-          topic_code: q.topic_code,
-          difficulty: q.difficulty,
-          id6_code: q.id6_code,
-          stem: q.stem,
-          image_url: q.image_url,
-          options: q.options,
-          correct_answer: q.correct_answer,
-          raw_solution: q.raw_solution,
-          solution_steps: Array.isArray(q.solution_steps)
-            ? q.solution_steps
-            : [],
-        })),
-      );
+      try {
+        const cachedTex = localStorage.getItem(getSourceTexStorageKey(examId));
+        if (cachedTex) setSourceTex(cachedTex);
+      } catch {
+        // Ignore storage read errors
+      }
     } catch (err) {
       setError(err instanceof Error ? err.message : "Lỗi tải đề thi.");
     } finally {
@@ -815,10 +233,74 @@ export function ExamEditor({ examId }: ExamEditorProps) {
     void loadExam();
   }, [loadExam]);
 
-  const totalPoints = useMemo(
-    () => questions.reduce((sum, q) => sum + (Number(q.max_points) || 0), 0),
-    [questions],
+  const rawExBlocks = useMemo(
+    () => (sourceTex ? extractRawExBlocks(sourceTex) : []),
+    [sourceTex],
   );
+
+  // Derived metadata & filter counts
+  const questionMeta = useMemo(() => {
+    const missingImageSet = new Set<string>();
+    const unsplitSet = new Set<string>();
+    const unclassifiedSet = new Set<string>();
+
+    const counts = {
+      total: questions.length,
+      mcq: 0,
+      true_false: 0,
+      short_answer: 0,
+      essay: 0,
+      missing_image: 0,
+      unsplit: 0,
+      unclassified: 0,
+      totalPoints: 0,
+    };
+
+    questions.forEach((q, idx) => {
+      counts[q.part_type] += 1;
+      counts.totalPoints += Number(q.max_points) || 0;
+
+      const rawBlock =
+        rawExBlocks.length === questions.length ? rawExBlocks[idx] : null;
+      if (detectMissingImage(q, rawBlock)) {
+        missingImageSet.add(q.localId);
+        counts.missing_image += 1;
+      }
+      if (q.solution_steps.length === 0) {
+        unsplitSet.add(q.localId);
+        counts.unsplit += 1;
+      }
+      if (!q.id6_code || !validateId6(q.id6_code)) {
+        unclassifiedSet.add(q.localId);
+        counts.unclassified += 1;
+      }
+    });
+
+    return {
+      counts,
+      missingImageSet,
+      unsplitSet,
+      unclassifiedSet,
+    };
+  }, [questions, rawExBlocks]);
+
+  const visibleEntries = useMemo(() => {
+    return questions
+      .map((question, originalIndex) => ({ question, originalIndex }))
+      .filter(({ question }) => {
+        if (activeFilter === "all") return true;
+        if (activeFilter === "missing_image") {
+          return questionMeta.missingImageSet.has(question.localId);
+        }
+        if (activeFilter === "unsplit") {
+          return questionMeta.unsplitSet.has(question.localId);
+        }
+        if (activeFilter === "unclassified") {
+          return questionMeta.unclassifiedSet.has(question.localId);
+        }
+        return question.part_type === activeFilter;
+      });
+  }, [questions, activeFilter, questionMeta]);
 
   async function handleSave(targetStatus?: ExamStatus) {
     setSaving(true);
@@ -856,7 +338,7 @@ export function ExamEditor({ examId }: ExamEditorProps) {
         }),
       });
       const data = (await res.json()) as {
-        exam?: { status: ExamStatus };
+        exam?: { status: ExamStatus; updated_at?: string };
         questions?: RawExamQuestion[];
         error?: string;
       };
@@ -864,35 +346,22 @@ export function ExamEditor({ examId }: ExamEditorProps) {
         setError(data.error || "Không thể lưu đề thi.");
         return;
       }
-      if (data.exam) setStatus(data.exam.status);
-      if (data.questions) {
-        setQuestions(
-          data.questions.map((q) => ({
-            id: q.id,
-            localId: q.id,
-            order_index: q.order_index,
-            part_type: q.part_type,
-            max_points: Number(q.max_points ?? 0.25),
-            topic_code: q.topic_code,
-            difficulty: q.difficulty,
-            id6_code: q.id6_code,
-            stem: q.stem,
-            image_url: q.image_url,
-            options: q.options,
-            correct_answer: q.correct_answer,
-            raw_solution: q.raw_solution,
-            solution_steps: Array.isArray(q.solution_steps)
-              ? q.solution_steps
-              : [],
-          })),
-        );
+      if (data.exam) {
+        setStatus(data.exam.status);
+        setLastSavedAt(data.exam.updated_at ?? new Date().toISOString());
+      } else {
+        setLastSavedAt(new Date().toISOString());
       }
+      if (data.questions) {
+        setQuestions(data.questions.map(mapRawQuestion));
+      }
+      setIsDirty(false);
       setNotice(
         targetStatus === "published"
           ? "Đã xuất bản đề thi thành công."
           : targetStatus === "closed"
             ? "Đã đóng đề thi."
-            : "Đã lưu thay đổi đề thi.",
+            : "Đã lưu nháp đề thi thành công.",
       );
     } catch {
       setError("Lỗi mạng khi lưu đề thi.");
@@ -904,9 +373,17 @@ export function ExamEditor({ examId }: ExamEditorProps) {
   async function handleUploadImage(localId: string, file: File) {
     setUploadingQuestionId(localId);
     setError(null);
+    setNotice(null);
     try {
+      const compressed = await compressImageToBlob(file);
+      const uploadFile = new File(
+        [compressed.blob],
+        `question-${Date.now()}.${compressed.ext}`,
+        { type: compressed.mimeType },
+      );
+
       const formData = new FormData();
-      formData.append("file", file);
+      formData.append("file", uploadFile);
       const res = await fetch("/api/teacher/uploads/exam-asset", {
         method: "POST",
         body: formData,
@@ -921,9 +398,14 @@ export function ExamEditor({ examId }: ExamEditorProps) {
           q.localId === localId ? { ...q, image_url: data.url! } : q,
         ),
       );
-      setNotice("Đã tải ảnh minh họa lên exam-assets.");
-    } catch {
-      setError("Lỗi mạng khi tải ảnh lên.");
+      setIsDirty(true);
+      setNotice("Đã nén WebP & tải ảnh minh họa lên exam-assets.");
+    } catch (err) {
+      setError(
+        err instanceof Error
+          ? err.message
+          : "Lỗi xử lý hoặc tải ảnh minh họa lên.",
+      );
     } finally {
       setUploadingQuestionId(null);
     }
@@ -932,6 +414,7 @@ export function ExamEditor({ examId }: ExamEditorProps) {
   async function handleAiClassifySingle(target: QuestionEditable) {
     setBusyQuestionAi(target.localId);
     setError(null);
+    setNotice(null);
     try {
       const res = await fetch("/api/ai/classify", {
         method: "POST",
@@ -942,6 +425,8 @@ export function ExamEditor({ examId }: ExamEditorProps) {
               id: target.localId,
               stem: target.stem,
               options: target.options,
+              correctAnswer: target.correct_answer,
+              maxPoints: target.max_points,
               rawSolution: target.raw_solution,
               partType: target.part_type,
             },
@@ -954,6 +439,7 @@ export function ExamEditor({ examId }: ExamEditorProps) {
           topic_code: string | null;
           difficulty: DifficultyLevel | null;
           id6_code: string | null;
+          warning?: string | null;
           valid: boolean;
         }>;
         error?: string;
@@ -972,13 +458,22 @@ export function ExamEditor({ examId }: ExamEditorProps) {
                   topic_code: r.topic_code,
                   difficulty: r.difficulty,
                   id6_code: r.id6_code,
+                  ai_warning: null,
                 }
               : q,
           ),
         );
-        setNotice(`Đã gắn mã ${r.id6_code} cho câu hỏi.`);
+        setIsDirty(true);
+        setNotice(`Đã gắn mã ${r.id6_code} và đồng bộ 4 ô phân loại.`);
       } else {
-        setError("AI chưa xác định được mã 6 ký tự hợp lệ cho câu này.");
+        const warnMsg =
+          r?.warning || "AI chưa trả mã khớp danh sách 79 bài KNTT — vui lòng chọn lại thủ công.";
+        setQuestions((prev) =>
+          prev.map((q) =>
+            q.localId === target.localId ? { ...q, ai_warning: warnMsg } : q,
+          ),
+        );
+        setError(warnMsg);
       }
     } finally {
       setBusyQuestionAi(null);
@@ -992,11 +487,12 @@ export function ExamEditor({ examId }: ExamEditorProps) {
     setNotice(null);
     const total = questions.length;
     setBatchAiProgress({
-      label: "AI đang phân loại 79 bài KNTT",
+      label: "AI đang phân loại 79 bài KNTT (cả 4 dạng câu)",
       completed: 0,
       total,
     });
     let updatedCount = 0;
+    let invalidCount = 0;
     try {
       for (let i = 0; i < questions.length; i += AI_CLIENT_CHUNK_SIZE) {
         const chunk = questions.slice(i, i + AI_CLIENT_CHUNK_SIZE);
@@ -1008,6 +504,8 @@ export function ExamEditor({ examId }: ExamEditorProps) {
               id: q.localId,
               stem: q.stem,
               options: q.options,
+              correctAnswer: q.correct_answer,
+              maxPoints: q.max_points,
               rawSolution: q.raw_solution,
               partType: q.part_type,
             })),
@@ -1019,13 +517,14 @@ export function ExamEditor({ examId }: ExamEditorProps) {
             topic_code: string | null;
             difficulty: DifficultyLevel | null;
             id6_code: string | null;
+            warning?: string | null;
             valid: boolean;
           }>;
           error?: string;
         };
         if (!res.ok) {
           setError(
-            `${data.error || "Lỗi AI phân loại hàng loạt."} (đã xử lý ${Math.min(i, total)}/${total} câu)`,
+            `${data.error || "Lỗi AI phân loại toàn bộ."} (đã xử lý ${Math.min(i, total)}/${total} câu)`,
           );
           return;
         }
@@ -1034,31 +533,47 @@ export function ExamEditor({ examId }: ExamEditorProps) {
           const r = map.get(q.localId);
           if (r?.valid && r.id6_code) {
             updatedCount += 1;
+          } else {
+            invalidCount += 1;
           }
         }
         setQuestions((prev) =>
           prev.map((q) => {
             const r = map.get(q.localId);
-            if (r?.valid && r.id6_code) {
+            if (!r) return q;
+            if (r.valid && r.id6_code) {
               return {
                 ...q,
                 topic_code: r.topic_code,
                 difficulty: r.difficulty,
                 id6_code: r.id6_code,
+                ai_warning: null,
               };
             }
-            return q;
+            return {
+              ...q,
+              ai_warning:
+                r.warning ||
+                "AI chưa trả mã khớp danh sách 79 bài KNTT — vui lòng chọn lại thủ công.",
+            };
           }),
         );
+        setIsDirty(true);
         setBatchAiProgress({
-          label: "AI đang phân loại 79 bài KNTT",
+          label: "AI đang phân loại 79 bài KNTT (cả 4 dạng câu)",
           completed: Math.min(i + chunk.length, total),
           total,
         });
       }
-      setNotice(`AI đã phân loại hợp lệ ${updatedCount}/${total} câu.`);
+      if (invalidCount > 0) {
+        setNotice(
+          `AI đã phân loại hợp lệ ${updatedCount}/${total} câu. Có ${invalidCount} câu cần kiểm tra/chọn lại thủ công (đã đánh dấu vàng).`,
+        );
+      } else {
+        setNotice(`AI đã phân loại hợp lệ toàn bộ ${updatedCount}/${total} câu.`);
+      }
     } catch {
-      setError("Lỗi mạng khi AI phân loại hàng loạt.");
+      setError("Lỗi mạng khi AI phân loại toàn bộ.");
     } finally {
       setBatchAiBusy(false);
       setBatchAiProgress(null);
@@ -1069,6 +584,7 @@ export function ExamEditor({ examId }: ExamEditorProps) {
     if (!target.raw_solution?.trim()) return;
     setBusyQuestionAi(target.localId);
     setError(null);
+    setNotice(null);
     try {
       const res = await fetch("/api/ai/split-steps", {
         method: "POST",
@@ -1077,28 +593,29 @@ export function ExamEditor({ examId }: ExamEditorProps) {
           questions: [
             {
               id: target.localId,
-              stem: target.stem,
-              rawSolution: target.raw_solution,
+              type: target.part_type,
+              raw_solution: target.raw_solution,
             },
           ],
         }),
       });
       const data = (await res.json()) as {
-        results?: Array<{ id: string; steps: string[] }>;
+        results?: Array<{ id: string; steps: SolutionStep[] }>;
         error?: string;
       };
       if (!res.ok) {
         setError(data.error || "Lỗi AI tách bước.");
         return;
       }
-      const steps = data.results?.[0]?.steps;
-      if (steps && steps.length > 0) {
+      const steps = normalizeSolutionSteps(data.results?.[0]?.steps);
+      if (steps.length > 0) {
         setQuestions((prev) =>
           prev.map((q) =>
             q.localId === target.localId ? { ...q, solution_steps: steps } : q,
           ),
         );
-        setNotice(`Đã tách ${steps.length} bước lời giải.`);
+        setIsDirty(true);
+        setNotice(`Đã tách ${steps.length} bước lời giải bằng AI.`);
       }
     } finally {
       setBusyQuestionAi(null);
@@ -1106,71 +623,191 @@ export function ExamEditor({ examId }: ExamEditorProps) {
   }
 
   async function handleAiSplitAll() {
-    const withSol = questions.filter((q) => q.raw_solution?.trim());
-    if (withSol.length === 0) return;
+    // Skip questions with no raw_solution or already split
+    const pending = questions.filter(
+      (q) => q.raw_solution?.trim() && q.solution_steps.length === 0,
+    );
+    if (pending.length === 0) {
+      setNotice(
+        'Tất cả câu có lời giải đều đã có bước tách (bấm "Tách lại bằng AI" trên từng câu nếu muốn tách lại).',
+      );
+      return;
+    }
+
     setBatchAiBusy(true);
     setError(null);
     setNotice(null);
-    const total = withSol.length;
+    const total = pending.length;
     setBatchAiProgress({
-      label: "AI đang tách bước lời giải",
+      label: `Đang tách 0/${total} câu`,
       completed: 0,
       total,
     });
-    let count = 0;
+
+    const chunks: QuestionEditable[][] = [];
+    for (let i = 0; i < pending.length; i += SPLIT_CHUNK_SIZE) {
+      chunks.push(pending.slice(i, i + SPLIT_CHUNK_SIZE));
+    }
+
+    let completed = 0;
+    let succeededCount = 0;
+    let firstError: string | null = null;
+    let failedCount = 0;
+
     try {
-      for (let i = 0; i < withSol.length; i += AI_CLIENT_CHUNK_SIZE) {
-        const chunk = withSol.slice(i, i + AI_CLIENT_CHUNK_SIZE);
-        const res = await fetch("/api/ai/split-steps", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            questions: chunk.map((q) => ({
-              id: q.localId,
-              stem: q.stem,
-              rawSolution: q.raw_solution ?? "",
-            })),
-          }),
-        });
-        const data = (await res.json()) as {
-          results?: Array<{ id: string; steps: string[] }>;
-          error?: string;
-        };
-        if (!res.ok) {
-          setError(
-            `${data.error || "Lỗi AI tách bước hàng loạt."} (đã xử lý ${Math.min(i, total)}/${total} câu)`,
-          );
-          return;
-        }
-        const map = new Map((data.results ?? []).map((r) => [r.id, r.steps]));
-        for (const q of chunk) {
-          const steps = map.get(q.localId);
-          if (steps && steps.length > 0) {
-            count += 1;
-          }
-        }
-        setQuestions((prev) =>
-          prev.map((q) => {
-            const steps = map.get(q.localId);
-            if (steps && steps.length > 0) {
-              return { ...q, solution_steps: steps };
+      await runWithConcurrency(chunks, SPLIT_CONCURRENCY, async (chunk) => {
+        try {
+          const res = await fetch("/api/ai/split-steps", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              questions: chunk.map((q) => ({
+                id: q.localId,
+                type: q.part_type,
+                raw_solution: q.raw_solution ?? "",
+              })),
+            }),
+          });
+          const data = (await res.json()) as {
+            results?: Array<{ id: string; steps: SolutionStep[] }>;
+            error?: string;
+          };
+          if (!res.ok) {
+            failedCount += chunk.length;
+            if (!firstError) {
+              firstError = data.error || "Lỗi AI tách bước.";
             }
-            return q;
-          }),
+            return;
+          }
+
+          const map = new Map(
+            (data.results ?? []).map((r) => [
+              r.id,
+              normalizeSolutionSteps(r.steps),
+            ]),
+          );
+          let chunkUpdated = 0;
+          for (const q of chunk) {
+            const steps = map.get(q.localId);
+            if (steps && steps.length > 0) chunkUpdated += 1;
+          }
+          succeededCount += chunkUpdated;
+
+          // Progressive UI: update this chunk's cards immediately upon arrival
+          setQuestions((prev) =>
+            prev.map((q) => {
+              const steps = map.get(q.localId);
+              if (steps && steps.length > 0) {
+                return { ...q, solution_steps: steps };
+              }
+              return q;
+            }),
+          );
+          setIsDirty(true);
+        } catch {
+          failedCount += chunk.length;
+          if (!firstError) {
+            firstError = "Lỗi mạng khi gọi AI tách bước.";
+          }
+        } finally {
+          completed += chunk.length;
+          setBatchAiProgress({
+            label: `Đang tách ${Math.min(completed, total)}/${total} câu`,
+            completed: Math.min(completed, total),
+            total,
+          });
+        }
+      });
+
+      if (failedCount > 0) {
+        setError(
+          `${firstError || "Một số lô tách bước bị lỗi."} (Thành công ${succeededCount}/${total} câu, lỗi ${failedCount} câu)`,
         );
-        setBatchAiProgress({
-          label: "AI đang tách bước lời giải",
-          completed: Math.min(i + chunk.length, total),
-          total,
-        });
+      } else {
+        setNotice(`AI đã tách bước cho ${succeededCount}/${total} câu.`);
       }
-      setNotice(`AI đã tách bước cho ${count}/${total} câu có lời giải.`);
-    } catch {
-      setError("Lỗi mạng khi AI tách bước hàng loạt.");
     } finally {
       setBatchAiBusy(false);
       setBatchAiProgress(null);
     }
+  }
+
+  function handleJumpToQuestion(localId: string) {
+    const scrollNow = () => {
+      const el = document.getElementById(`question-card-${localId}`);
+      if (el) {
+        el.scrollIntoView({ behavior: "smooth", block: "start" });
+      }
+    };
+    const currentlyVisible = visibleEntries.some(
+      (entry) => entry.question.localId === localId,
+    );
+    if (!currentlyVisible) {
+      setActiveFilter("all");
+      window.setTimeout(scrollNow, 60);
+    } else {
+      scrollNow();
+    }
+  }
+
+  function handleOpenFullTexModal() {
+    const initial =
+      sourceTex.trim() || reconstructTexFromQuestions(questions, title);
+    setFullTexDraft(initial);
+    setFullTexModalOpen(true);
+  }
+
+  function handleReparseFullTex() {
+    const parsed = parseTexExam(fullTexDraft);
+    if (parsed.questions.length === 0) {
+      setError("Không tìm thấy câu hỏi \\begin{ex}...\\end{ex} hợp lệ trong mã .tex.");
+      return;
+    }
+
+    const updated: QuestionEditable[] = parsed.questions.map((pq, idx) => {
+      const prev = questions[idx];
+      const keepPrevIdentity = prev && prev.part_type === pq.partType;
+      return {
+        id: keepPrevIdentity ? prev.id : undefined,
+        localId: keepPrevIdentity ? prev.localId : `reparse-${crypto.randomUUID()}`,
+        order_index: idx,
+        part_type: pq.partType,
+        max_points: keepPrevIdentity ? prev.max_points : pq.maxPoints,
+        topic_code: pq.topicCode ?? (keepPrevIdentity ? prev.topic_code : null),
+        difficulty: pq.difficulty ?? (keepPrevIdentity ? prev.difficulty : null),
+        id6_code: pq.id6Code ?? (keepPrevIdentity ? prev.id6_code : null),
+        stem: pq.stem,
+        image_url: keepPrevIdentity ? prev.image_url : null,
+        options: pq.options,
+        correct_answer: pq.correctAnswer,
+        raw_solution: pq.rawSolution,
+        solution_steps: pq.solutionSteps,
+        ai_warning: null,
+      };
+    });
+
+    setSourceTex(fullTexDraft);
+    try {
+      localStorage.setItem(getSourceTexStorageKey(examId), fullTexDraft);
+    } catch {
+      // Ignore storage quota errors
+    }
+    setQuestions(updated);
+    setIsDirty(true);
+    setFullTexModalOpen(false);
+    setNotice(
+      `Đã phân tích lại ${updated.length} câu từ mã .tex gốc. Bấm "Lưu nháp" để ghi nhận thay đổi.`,
+    );
+  }
+
+  function handleViewQuestionTex(q: QuestionEditable, idx: number) {
+    const rawBlock =
+      rawExBlocks.length === questions.length ? rawExBlocks[idx] : null;
+    const content = rawBlock ?? reconstructTexFromQuestions([q]);
+    setViewTexTarget({
+      label: `Mã TeX — Câu #${idx + 1}`,
+      content,
+    });
   }
 
   function handleAddQuestion(part: QuestionPartType) {
@@ -1194,256 +831,375 @@ export function ExamEditor({ examId }: ExamEditorProps) {
       correct_answer: part === "mcq" ? "A" : null,
       raw_solution: null,
       solution_steps: [],
+      ai_warning: null,
     };
     setQuestions((prev) => [...prev, nextItem]);
+    setIsDirty(true);
   }
 
   if (loading) {
     return (
       <div className="flex items-center justify-center gap-2 py-20 text-sm text-muted-foreground">
         <Loader2 className="h-5 w-5 animate-spin" aria-hidden="true" />
-        <span>Đang tải trình biên tập đề thi...</span>
+        <span>Đang tải trình duyệt &amp; sửa đề thi...</span>
       </div>
     );
   }
 
+  const { counts } = questionMeta;
+  const savedTimeLabel = formatTimeHHMM(lastSavedAt);
+
+  const filterPills: Array<{
+    key: FilterKey;
+    label: string;
+    highlightWarning?: boolean;
+  }> = [
+    { key: "all", label: `Tất cả (${counts.total})` },
+    { key: "mcq", label: `Phần I (${counts.mcq})` },
+    { key: "true_false", label: `Phần II (${counts.true_false})` },
+    { key: "short_answer", label: `Phần III (${counts.short_answer})` },
+    { key: "essay", label: `Phần IV (${counts.essay})` },
+    {
+      key: "missing_image",
+      label: `Thiếu hình (${counts.missing_image})`,
+      highlightWarning: counts.missing_image > 0,
+    },
+    { key: "unsplit", label: `Chưa tách bước (${counts.unsplit})` },
+    {
+      key: "unclassified",
+      label: `Chưa phân loại (${counts.unclassified})`,
+      highlightWarning: counts.unclassified > 0,
+    },
+  ];
+
   return (
-    <div className="space-y-6">
-      {/* NON-STICKY Top Metadata & Action Bar (strictly scrolls naturally!) */}
-      <section className="space-y-4 rounded-xl border border-border bg-card p-5">
+    <div className="space-y-4">
+      {/* 1. NON-STICKY Top Overview Bar */}
+      <section className="rounded-xl border border-border bg-card px-5 py-3.5">
         <div className="flex flex-wrap items-center justify-between gap-3">
-          <div className="flex items-center gap-3">
-            <Link
-              href="/teacher/exams"
-              className="inline-flex items-center gap-1.5 rounded-lg border border-border bg-background px-3 py-1.5 text-xs font-medium text-foreground hover:bg-muted"
-            >
-              <ArrowLeft className="h-3.5 w-3.5" aria-hidden="true" />
-              <span>Quay lại</span>
-            </Link>
-            <h1 className="text-xl font-bold tracking-tight text-foreground">
-              Biên tập &amp; Duyệt đề thi
-            </h1>
-            <span
-              className={`rounded-full px-2.5 py-0.5 text-xs font-medium ${
-                status === "published"
-                  ? "bg-success-soft text-success"
-                  : status === "closed"
-                    ? "bg-muted text-muted-foreground"
-                    : "bg-warning-soft text-warning"
+          <div className="flex flex-wrap items-center gap-2.5">
+            <span className="font-mono text-sm font-bold tabular-nums text-primary">
+              {counts.total} câu{" "}
+              <span className="font-medium text-muted-foreground">
+                (P1: {counts.mcq} • P2: {counts.true_false} • P3:{" "}
+                {counts.short_answer} • P4: {counts.essay})
+              </span>
+            </span>
+
+            {isDirty ? (
+              <span className="rounded-full border border-warning/40 bg-warning-soft px-3 py-1 text-xs font-semibold text-warning">
+                Có thay đổi chưa lưu
+              </span>
+            ) : savedTimeLabel ? (
+              <span className="rounded-full border border-success/30 bg-success-soft px-3 py-1 text-xs font-semibold text-success">
+                Đã lưu nháp lúc {savedTimeLabel}
+              </span>
+            ) : null}
+
+            <button
+              type="button"
+              onClick={() => setShowSettings((prev) => !prev)}
+              className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1 text-xs font-medium transition-colors ${
+                showSettings
+                  ? "border-primary bg-muted text-primary"
+                  : "border-border bg-background text-foreground hover:bg-muted"
               }`}
             >
-              {status === "published"
-                ? "Đang mở"
-                : status === "closed"
-                  ? "Đã đóng"
-                  : "Chờ duyệt"}
-            </span>
+              <Settings className="h-3.5 w-3.5" aria-hidden="true" />
+              <span>Cấu hình đề</span>
+            </button>
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
             {status !== "draft" && (
               <Link
                 href={`/teacher/exams/${examId}`}
-                className="inline-flex items-center gap-1.5 rounded-lg border border-border bg-card px-3.5 py-2 text-xs font-medium text-foreground hover:bg-muted"
+                className="inline-flex items-center gap-1.5 rounded-lg border border-border bg-card px-3 py-2 text-xs font-semibold text-foreground hover:bg-muted"
               >
-                <BarChart3 className="h-3.5 w-3.5 text-secondary" aria-hidden="true" />
-                <span>Xem thống kê</span>
+                <BarChart3
+                  className="h-3.5 w-3.5 text-secondary"
+                  aria-hidden="true"
+                />
+                <span>Thống kê</span>
               </Link>
             )}
+            <Link
+              href="/teacher/exams"
+              className="inline-flex items-center rounded-lg border border-border bg-card px-4 py-2 text-xs font-semibold text-foreground hover:bg-muted"
+            >
+              Đóng
+            </Link>
             <button
               type="button"
               disabled={saving}
-              onClick={() => handleSave()}
-              className="inline-flex items-center gap-1.5 rounded-lg border border-border bg-card px-3.5 py-2 text-xs font-medium text-foreground hover:bg-muted disabled:opacity-60"
+              onClick={() => void handleSave()}
+              className="inline-flex items-center gap-1.5 rounded-lg border border-secondary bg-card px-4 py-2 text-xs font-semibold text-secondary transition-colors hover:bg-sky-50 disabled:opacity-60"
             >
               {saving ? (
                 <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
               ) : (
                 <Save className="h-3.5 w-3.5" aria-hidden="true" />
               )}
-              <span>Lưu thay đổi</span>
+              <span>Lưu nháp</span>
             </button>
-            {status === "published" ? (
-              <button
-                type="button"
-                disabled={saving}
-                onClick={() => handleSave("closed")}
-                className="inline-flex items-center gap-1.5 rounded-lg border border-warning/40 bg-warning-soft px-3.5 py-2 text-xs font-medium text-warning hover:opacity-90 disabled:opacity-60"
-              >
-                <Lock className="h-3.5 w-3.5" aria-hidden="true" />
-                <span>Đóng đề</span>
-              </button>
-            ) : (
-              <button
-                type="button"
-                disabled={saving}
-                onClick={() => handleSave("published")}
-                className="inline-flex items-center gap-1.5 rounded-lg bg-primary px-4 py-2 text-xs font-medium text-on-primary hover:bg-primary-hover disabled:opacity-60"
-              >
-                <Send className="h-3.5 w-3.5" aria-hidden="true" />
-                <span>Xuất bản đề</span>
-              </button>
-            )}
-          </div>
-        </div>
-
-        <div className="grid grid-cols-1 gap-3 md:grid-cols-2 lg:grid-cols-6">
-          <div className="md:col-span-2 lg:col-span-3">
-            <label className="mb-1 block text-xs font-medium text-muted-foreground">
-              Tiêu đề đề thi
-            </label>
-            <input
-              type="text"
-              value={title}
-              onChange={(e) => setTitle(e.target.value)}
-              className="w-full rounded-lg border border-border bg-background px-3 py-2 text-sm text-foreground"
-            />
-          </div>
-
-          <div>
-            <label className="mb-1 block text-xs font-medium text-muted-foreground">
-              Khối lớp
-            </label>
-            <select
-              value={grade}
-              onChange={(e) => setGrade(Number(e.target.value) as GradeLevel)}
-              className="w-full rounded-lg border border-border bg-background px-3 py-2 text-sm text-foreground"
+            <button
+              type="button"
+              disabled={saving}
+              onClick={() => void handleSave("published")}
+              className="inline-flex items-center gap-1.5 rounded-lg bg-primary px-4 py-2 text-xs font-semibold text-on-primary transition-colors hover:bg-primary-hover disabled:opacity-60"
             >
-              <option value={10}>Khối 10</option>
-              <option value={11}>Khối 11</option>
-              <option value={12}>Khối 12</option>
-            </select>
-          </div>
-
-          <div>
-            <label className="mb-1 block text-xs font-medium text-muted-foreground">
-              Thời gian (phút)
-            </label>
-            <input
-              type="number"
-              min={1}
-              max={360}
-              value={durationMinutes}
-              onChange={(e) => setDurationMinutes(e.target.value)}
-              className="w-full rounded-lg border border-border bg-background px-3 py-2 font-mono text-sm tabular-nums text-foreground"
-            />
-          </div>
-
-          <div>
-            <label className="mb-1 block text-xs font-medium text-muted-foreground">
-              Số lượt tối đa
-            </label>
-            <input
-              type="number"
-              min={1}
-              placeholder="∞"
-              value={maxAttempts}
-              onChange={(e) => setMaxAttempts(e.target.value)}
-              className="w-full rounded-lg border border-border bg-background px-3 py-2 font-mono text-sm tabular-nums text-foreground"
-            />
-          </div>
-
-          <div className="lg:col-span-2">
-            <label className="mb-1 block text-xs font-medium text-muted-foreground">
-              Mở đề lúc
-            </label>
-            <input
-              type="datetime-local"
-              value={openAt}
-              onChange={(e) => setOpenAt(e.target.value)}
-              className="w-full rounded-lg border border-border bg-background px-3 py-2 text-sm text-foreground"
-            />
-          </div>
-
-          <div className="lg:col-span-2">
-            <label className="mb-1 block text-xs font-medium text-muted-foreground">
-              Đóng đề lúc
-            </label>
-            <input
-              type="datetime-local"
-              value={closeAt}
-              onChange={(e) => setCloseAt(e.target.value)}
-              className="w-full rounded-lg border border-border bg-background px-3 py-2 text-sm text-foreground"
-            />
-          </div>
-
-          <div className="flex items-end pb-1.5 lg:col-span-2">
-            <label className="inline-flex cursor-pointer items-center gap-2 text-sm text-foreground">
-              <input
-                type="checkbox"
-                checked={enableProctoring}
-                onChange={(e) => setEnableProctoring(e.target.checked)}
-                className="h-4 w-4 rounded border-border accent-primary"
-              />
-              <span>Giám sát rời màn hình</span>
-            </label>
+              <Send className="h-3.5 w-3.5" aria-hidden="true" />
+              <span>Xuất bản đề thi</span>
+            </button>
           </div>
         </div>
 
-        {/* Batch AI & Summary Row */}
-        <div className="space-y-2.5 border-t border-border pt-3">
-          <div className="flex flex-wrap items-center justify-between gap-3">
-          <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
-            <span className="rounded-full bg-muted px-2.5 py-0.5 font-mono font-semibold tabular-nums text-foreground">
-              {questions.length} câu
-            </span>
-            <span className="rounded-full bg-sky-50 px-2.5 py-0.5 font-mono font-semibold tabular-nums text-secondary">
-              Tổng điểm: {totalPoints.toFixed(2)}đ
-            </span>
+        {/* Collapsible Exam Metadata Panel */}
+        {showSettings && (
+          <div className="mt-4 grid grid-cols-1 gap-3 border-t border-border pt-4 md:grid-cols-2 lg:grid-cols-6">
+            <div className="md:col-span-2 lg:col-span-3">
+              <label className="mb-1 block text-xs font-medium text-muted-foreground">
+                Tiêu đề đề thi
+              </label>
+              <input
+                type="text"
+                value={title}
+                onChange={(e) => {
+                  setTitle(e.target.value);
+                  setIsDirty(true);
+                }}
+                className="w-full rounded-lg border border-border bg-background px-3 py-2 text-sm text-foreground"
+              />
+            </div>
+
+            <div>
+              <label className="mb-1 block text-xs font-medium text-muted-foreground">
+                Khối lớp
+              </label>
+              <select
+                value={grade}
+                onChange={(e) => {
+                  setGrade(Number(e.target.value) as GradeLevel);
+                  setIsDirty(true);
+                }}
+                className="w-full rounded-lg border border-border bg-background px-3 py-2 text-sm text-foreground"
+              >
+                <option value={10}>Khối 10</option>
+                <option value={11}>Khối 11</option>
+                <option value={12}>Khối 12</option>
+              </select>
+            </div>
+
+            <div>
+              <label className="mb-1 block text-xs font-medium text-muted-foreground">
+                Thời gian (phút)
+              </label>
+              <input
+                type="number"
+                min={1}
+                max={360}
+                value={durationMinutes}
+                onChange={(e) => {
+                  setDurationMinutes(e.target.value);
+                  setIsDirty(true);
+                }}
+                className="w-full rounded-lg border border-border bg-background px-3 py-2 font-mono text-sm tabular-nums text-foreground"
+              />
+            </div>
+
+            <div>
+              <label className="mb-1 block text-xs font-medium text-muted-foreground">
+                Số lượt tối đa
+              </label>
+              <input
+                type="number"
+                min={1}
+                placeholder="∞"
+                value={maxAttempts}
+                onChange={(e) => {
+                  setMaxAttempts(e.target.value);
+                  setIsDirty(true);
+                }}
+                className="w-full rounded-lg border border-border bg-background px-3 py-2 font-mono text-sm tabular-nums text-foreground"
+              />
+            </div>
+
+            <div className="lg:col-span-2">
+              <label className="mb-1 block text-xs font-medium text-muted-foreground">
+                Mở đề lúc
+              </label>
+              <input
+                type="datetime-local"
+                value={openAt}
+                onChange={(e) => {
+                  setOpenAt(e.target.value);
+                  setIsDirty(true);
+                }}
+                className="w-full rounded-lg border border-border bg-background px-3 py-2 text-sm text-foreground"
+              />
+            </div>
+
+            <div className="lg:col-span-2">
+              <label className="mb-1 block text-xs font-medium text-muted-foreground">
+                Đóng đề lúc
+              </label>
+              <input
+                type="datetime-local"
+                value={closeAt}
+                onChange={(e) => {
+                  setCloseAt(e.target.value);
+                  setIsDirty(true);
+                }}
+                className="w-full rounded-lg border border-border bg-background px-3 py-2 text-sm text-foreground"
+              />
+            </div>
+
+            <div className="flex items-end justify-between gap-2 pb-1 lg:col-span-2">
+              <label className="inline-flex cursor-pointer items-center gap-2 text-sm text-foreground">
+                <input
+                  type="checkbox"
+                  checked={enableProctoring}
+                  onChange={(e) => {
+                    setEnableProctoring(e.target.checked);
+                    setIsDirty(true);
+                  }}
+                  className="h-4 w-4 rounded border-border accent-primary"
+                />
+                <span>Giám sát rời màn hình</span>
+              </label>
+
+              {status === "published" && (
+                <button
+                  type="button"
+                  disabled={saving}
+                  onClick={() => void handleSave("closed")}
+                  className="inline-flex items-center gap-1 rounded-lg border border-warning/40 bg-warning-soft px-2.5 py-1 text-xs font-semibold text-warning hover:opacity-90 disabled:opacity-60"
+                >
+                  <Lock className="h-3 w-3" aria-hidden="true" />
+                  <span>Đóng đề</span>
+                </button>
+              )}
+            </div>
+          </div>
+        )}
+      </section>
+
+      {/* 2. NON-STICKY Filter & Quick Jump Panel */}
+      <section className="space-y-3 rounded-xl border border-border bg-card px-5 py-4">
+        {/* Row 1: Filter pills + global action buttons */}
+        <div className="flex flex-wrap items-center justify-between gap-2.5">
+          <div className="flex flex-wrap items-center gap-1.5">
+            {filterPills.map((pill) => {
+              const selected = activeFilter === pill.key;
+              const styleClass = selected
+                ? "border-primary bg-primary text-on-primary"
+                : pill.highlightWarning
+                  ? "border-warning/60 bg-warning-soft text-warning hover:opacity-90"
+                  : "border-border bg-background text-foreground hover:bg-muted";
+              return (
+                <button
+                  key={pill.key}
+                  type="button"
+                  onClick={() => setActiveFilter(pill.key)}
+                  className={`rounded-full border px-3 py-1.5 text-xs font-semibold transition-colors ${styleClass}`}
+                >
+                  {pill.label}
+                </button>
+              );
+            })}
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
             <button
               type="button"
               disabled={batchAiBusy || questions.length === 0}
-              onClick={handleAiClassifyAll}
-              className="inline-flex items-center gap-1.5 rounded-lg border border-secondary/40 bg-sky-50 px-3 py-1.5 text-xs font-medium text-primary hover:bg-sky-100 disabled:opacity-50"
+              onClick={() => void handleAiClassifyAll()}
+              className="inline-flex items-center gap-1.5 rounded-lg bg-secondary px-3 py-1.5 text-xs font-semibold text-on-secondary transition-opacity hover:opacity-90 disabled:opacity-50"
             >
               {batchAiBusy ? (
                 <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
               ) : (
-                <Sparkles className="h-3.5 w-3.5 text-secondary" aria-hidden="true" />
+                <Sparkles className="h-3.5 w-3.5" aria-hidden="true" />
               )}
-              <span>AI phân loại cả đề</span>
+              <span>AI phân loại toàn bộ</span>
             </button>
+
             <button
               type="button"
               disabled={batchAiBusy || questions.length === 0}
-              onClick={handleAiSplitAll}
-              className="inline-flex items-center gap-1.5 rounded-lg border border-border bg-card px-3 py-1.5 text-xs font-medium text-foreground hover:bg-muted disabled:opacity-50"
+              onClick={() => void handleAiSplitAll()}
+              className="inline-flex items-center gap-1.5 rounded-lg border border-border bg-card px-3 py-1.5 text-xs font-semibold text-foreground hover:bg-muted disabled:opacity-50"
             >
               <Sparkles className="h-3.5 w-3.5 text-secondary" aria-hidden="true" />
               <span>AI tách bước cả đề</span>
             </button>
-          </div>
-          </div>
 
-          {batchAiProgress && (
-            <div className="space-y-1">
-              <div className="flex items-center justify-between text-xs text-muted-foreground">
-                <span>{batchAiProgress.label}...</span>
-                <span className="font-mono font-semibold tabular-nums text-secondary">
-                  {batchAiProgress.completed}/{batchAiProgress.total} câu
-                </span>
-              </div>
-              <div className="h-1.5 w-full overflow-hidden rounded-full bg-muted">
-                <div
-                  className="h-full rounded-full bg-secondary transition-all duration-300"
-                  style={{
-                    width: `${
-                      batchAiProgress.total > 0
-                        ? Math.round(
-                            (batchAiProgress.completed / batchAiProgress.total) *
-                              100,
-                          )
-                        : 0
-                    }%`,
-                  }}
-                />
-              </div>
-            </div>
-          )}
+            <button
+              type="button"
+              onClick={handleOpenFullTexModal}
+              className="inline-flex items-center gap-1.5 rounded-lg border border-secondary/50 bg-card px-3 py-1.5 text-xs font-semibold text-secondary hover:bg-sky-50"
+            >
+              <Code2 className="h-3.5 w-3.5" aria-hidden="true" />
+              <span>Sửa toàn bộ mã .tex gốc</span>
+            </button>
+          </div>
         </div>
+
+        {/* Row 2: Quick Jump */}
+        <div className="flex flex-wrap items-center gap-1.5 border-t border-border/70 pt-3">
+          <span className="mr-1 text-xs font-semibold text-muted-foreground">
+            Nhảy nhanh:
+          </span>
+          {questions.map((q, idx) => {
+            const isWarn =
+              questionMeta.missingImageSet.has(q.localId) ||
+              questionMeta.unclassifiedSet.has(q.localId);
+            return (
+              <button
+                key={q.localId}
+                type="button"
+                onClick={() => handleJumpToQuestion(q.localId)}
+                title={`Nhảy tới Câu #${idx + 1}${isWarn ? " (cần bổ sung hình/phân loại)" : ""}`}
+                className={`inline-flex h-8 w-8 items-center justify-center rounded-lg border font-mono text-xs font-bold tabular-nums transition-colors ${
+                  isWarn
+                    ? "border-warning/60 bg-warning-soft text-warning hover:bg-warning/20"
+                    : "border-success/35 bg-success-soft text-success hover:bg-success/15"
+                }`}
+              >
+                {idx + 1}
+              </button>
+            );
+          })}
+        </div>
+
+        {/* Batch AI Progress Bar */}
+        {batchAiProgress && (
+          <div className="space-y-1 border-t border-border/70 pt-3">
+            <div className="flex items-center justify-between text-xs text-muted-foreground">
+              <span className="font-medium text-primary">
+                {batchAiProgress.label}...
+              </span>
+              <span className="font-mono font-semibold tabular-nums text-secondary">
+                {batchAiProgress.completed}/{batchAiProgress.total} câu
+              </span>
+            </div>
+            <div className="h-1.5 w-full overflow-hidden rounded-full bg-muted">
+              <div
+                className="h-full rounded-full bg-secondary transition-all duration-300"
+                style={{
+                  width: `${
+                    batchAiProgress.total > 0
+                      ? Math.round(
+                          (batchAiProgress.completed / batchAiProgress.total) *
+                            100,
+                        )
+                      : 0
+                  }%`,
+                }}
+              />
+            </div>
+          </div>
+        )}
       </section>
 
       {error && (
@@ -1460,38 +1216,45 @@ export function ExamEditor({ examId }: ExamEditorProps) {
         </div>
       )}
 
-      {/* Question Cards List */}
-      <div className="space-y-4">
-        {questions.map((q, idx) => (
-          <QuestionCard
-            key={q.localId}
-            question={q}
-            index={idx}
-            defaultGrade={grade}
-            busyAi={batchAiBusy || busyQuestionAi === q.localId}
-            uploadingImage={uploadingQuestionId === q.localId}
-            onChange={(next) =>
-              setQuestions((prev) =>
-                prev.map((item) => (item.localId === q.localId ? next : item)),
-              )
-            }
-            onDelete={() =>
-              setQuestions((prev) =>
-                prev.filter((item) => item.localId !== q.localId),
-              )
-            }
-            onAiClassify={() => {
-              void handleAiClassifySingle(q);
-            }}
-            onAiSplit={() => {
-              void handleAiSplitSingle(q);
-            }}
-            onUploadImage={(file) => {
-              void handleUploadImage(q.localId, file);
-            }}
-          />
-        ))}
-      </div>
+      {/* 3. Question Cards */}
+      {visibleEntries.length === 0 ? (
+        <div className="rounded-xl border border-dashed border-border bg-card p-10 text-center text-sm text-muted-foreground">
+          Không có câu hỏi nào khớp bộ lọc hiện tại.
+        </div>
+      ) : (
+        <div className="space-y-4">
+          {visibleEntries.map(({ question: q, originalIndex }) => (
+            <ExamQuestionCard
+              key={q.localId}
+              question={q}
+              index={originalIndex}
+              defaultGrade={grade}
+              isMissingImage={questionMeta.missingImageSet.has(q.localId)}
+              busyAi={batchAiBusy || busyQuestionAi === q.localId}
+              uploadingImage={uploadingQuestionId === q.localId}
+              onChange={(next) => {
+                setQuestions((prev) =>
+                  prev.map((item) =>
+                    item.localId === q.localId ? next : item,
+                  ),
+                );
+                setIsDirty(true);
+              }}
+              onDelete={() => {
+                setQuestions((prev) =>
+                  prev.filter((item) => item.localId !== q.localId),
+                );
+                setIsDirty(true);
+              }}
+              onAiClassify={() => void handleAiClassifySingle(q)}
+              onAiSplit={() => void handleAiSplitSingle(q)}
+              onUploadImage={(file) => void handleUploadImage(q.localId, file)}
+              onViewTex={() => handleViewQuestionTex(q, originalIndex)}
+              onNotice={(msg) => setNotice(msg)}
+            />
+          ))}
+        </div>
+      )}
 
       {/* Add Question Buttons */}
       <div className="flex flex-wrap items-center justify-center gap-2 rounded-xl border border-dashed border-border bg-card p-4">
@@ -1503,13 +1266,118 @@ export function ExamEditor({ examId }: ExamEditorProps) {
             key={pt}
             type="button"
             onClick={() => handleAddQuestion(pt)}
-            className="inline-flex items-center gap-1 rounded-lg border border-border bg-background px-3 py-1.5 text-xs font-medium text-foreground hover:bg-muted"
+            className="inline-flex items-center gap-1 rounded-lg border border-border bg-background px-3 py-1.5 text-xs font-semibold text-foreground hover:bg-muted"
           >
             <Plus className="h-3.5 w-3.5 text-secondary" aria-hidden="true" />
             <span>{PART_TYPE_LABELS[pt]}</span>
           </button>
         ))}
       </div>
+
+      {/* Modal: Sửa toàn bộ mã .tex gốc */}
+      {fullTexModalOpen && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-foreground/50 p-4"
+          role="dialog"
+          aria-modal="true"
+          aria-label="Sửa toàn bộ mã .tex gốc"
+        >
+          <div className="flex max-h-[90vh] w-full max-w-4xl flex-col overflow-hidden rounded-xl border border-border bg-card shadow-xl">
+            <div className="flex items-center justify-between border-b border-border px-5 py-3.5">
+              <h2 className="text-base font-bold text-primary">
+                Sửa toàn bộ mã .tex gốc
+              </h2>
+              <button
+                type="button"
+                onClick={() => setFullTexModalOpen(false)}
+                aria-label="Đóng"
+                className="rounded-lg p-1.5 text-muted-foreground hover:bg-muted hover:text-foreground"
+              >
+                <X className="h-4 w-4" aria-hidden="true" />
+              </button>
+            </div>
+            <div className="flex-1 overflow-y-auto p-5">
+              <textarea
+                rows={18}
+                value={fullTexDraft}
+                onChange={(e) => setFullTexDraft(e.target.value)}
+                className="w-full rounded-lg border border-border bg-background p-3 font-mono text-xs leading-relaxed text-foreground"
+              />
+            </div>
+            <div className="flex flex-wrap items-center justify-end gap-2 border-t border-border px-5 py-3">
+              <button
+                type="button"
+                onClick={() => setFullTexModalOpen(false)}
+                className="rounded-lg border border-border bg-card px-4 py-2 text-xs font-semibold text-foreground hover:bg-muted"
+              >
+                Hủy
+              </button>
+              <button
+                type="button"
+                onClick={handleReparseFullTex}
+                className="rounded-lg bg-primary px-4 py-2 text-xs font-semibold text-on-primary hover:bg-primary-hover"
+              >
+                Phân tích lại đề từ .tex
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Modal: Xem mã TeX của 1 câu */}
+      {viewTexTarget && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-foreground/50 p-4"
+          role="dialog"
+          aria-modal="true"
+          aria-label={viewTexTarget.label}
+          onClick={() => setViewTexTarget(null)}
+        >
+          <div
+            className="flex max-h-[85vh] w-full max-w-3xl flex-col overflow-hidden rounded-xl border border-border bg-card shadow-xl"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-center justify-between border-b border-border px-5 py-3.5">
+              <h2 className="text-base font-bold text-primary">
+                {viewTexTarget.label}
+              </h2>
+              <button
+                type="button"
+                onClick={() => setViewTexTarget(null)}
+                aria-label="Đóng"
+                className="rounded-lg p-1.5 text-muted-foreground hover:bg-muted hover:text-foreground"
+              >
+                <X className="h-4 w-4" aria-hidden="true" />
+              </button>
+            </div>
+            <div className="flex-1 overflow-y-auto p-5">
+              <pre className="whitespace-pre-wrap break-words rounded-lg border border-border bg-background p-4 font-mono text-xs leading-relaxed text-foreground">
+                {viewTexTarget.content}
+              </pre>
+            </div>
+            <div className="flex items-center justify-end gap-2 border-t border-border px-5 py-3">
+              <button
+                type="button"
+                onClick={() => {
+                  void navigator.clipboard?.writeText(viewTexTarget.content);
+                  setNotice("Đã sao chép mã TeX vào Clipboard.");
+                }}
+                className="inline-flex items-center gap-1.5 rounded-lg border border-secondary/40 bg-sky-50 px-3.5 py-2 text-xs font-semibold text-secondary hover:bg-sky-100"
+              >
+                <Copy className="h-3.5 w-3.5" aria-hidden="true" />
+                <span>Sao chép</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setViewTexTarget(null)}
+                className="rounded-lg bg-primary px-4 py-2 text-xs font-semibold text-on-primary hover:bg-primary-hover"
+              >
+                Đóng
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

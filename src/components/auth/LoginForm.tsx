@@ -73,7 +73,7 @@ export function LoginForm({ initialError }: LoginFormProps) {
           htmlFor="identifier"
           className="block text-sm font-medium text-foreground"
         >
-          Mã học sinh hoặc Email
+          Tài khoản (Mã HS / Tên đăng nhập) hoặc Email
         </label>
         <input
           id="identifier"

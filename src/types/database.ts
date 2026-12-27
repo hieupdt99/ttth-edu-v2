@@ -411,6 +411,11 @@ export interface TrueFalseOption {
   answer: boolean;
 }
 
+export interface SolutionStep {
+  title: string;
+  content: string;
+}
+
 export type StudentSafeTrueFalseOption = Omit<TrueFalseOption, "answer">;
 
 export interface EssayGradeDraft {

@@ -1,6 +1,10 @@
 import { NextRequest, NextResponse } from "next/server";
 import { requireTeacher } from "@/lib/ai/auth";
 import {
+  formatSolutionStepText,
+  normalizeSolutionSteps,
+} from "@/lib/latex/steps";
+import {
   type EssayImageInput,
   loadImagePart,
   runStructuredInteraction,
@@ -113,12 +117,9 @@ export async function POST(req: NextRequest) {
 
   const rawSolution =
     typeof payload.rawSolution === "string" ? payload.rawSolution.trim() : "";
-  const solutionSteps = Array.isArray(payload.solutionSteps)
-    ? payload.solutionSteps
-        .filter((s): s is string => typeof s === "string")
-        .map((s) => s.trim())
-        .filter(Boolean)
-    : [];
+  const solutionSteps = normalizeSolutionSteps(payload.solutionSteps).map(
+    formatSolutionStepText,
+  );
 
   const imageInputs: EssayImageInput[] = [];
   let totalBase64Bytes = 0;

@@ -20,6 +20,10 @@ import {
   ZoomOut,
 } from "lucide-react";
 import { MathRenderer } from "@/components/math/MathRenderer";
+import {
+  formatSolutionStepText,
+  normalizeSolutionSteps,
+} from "@/lib/latex/steps";
 import { PART_TYPE_LABELS, formatTimeDateVi } from "./format";
 import type { TrueFalseOption } from "@/types/database";
 import type {
@@ -263,9 +267,9 @@ export function EssayGradingModal({
     setNotice(null);
 
     try {
-      const steps = Array.isArray(activeQuestion.solution_steps)
-        ? (activeQuestion.solution_steps as string[])
-        : [];
+      const steps = normalizeSolutionSteps(activeQuestion.solution_steps).map(
+        formatSolutionStepText,
+      );
       const res = await fetch("/api/ai/grade-essay", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -420,9 +424,7 @@ export function EssayGradingModal({
       ? activeImageCroppedUrl
       : activeImage?.signed_url ?? null;
 
-  const activeSteps = Array.isArray(activeQuestion?.solution_steps)
-    ? (activeQuestion!.solution_steps as string[])
-    : [];
+  const activeSteps = normalizeSolutionSteps(activeQuestion?.solution_steps);
 
   return (
     <div
@@ -1010,9 +1012,14 @@ export function EssayGradingModal({
                           {activeSteps.map((step, i) => (
                             <li
                               key={i}
-                              className="rounded-md border border-border bg-card px-2.5 py-2"
+                              className="space-y-0.5 rounded-md border border-border bg-card px-2.5 py-2"
                             >
-                              <MathRenderer content={step} />
+                              {step.title && (
+                                <p className="font-semibold text-primary">
+                                  {step.title}
+                                </p>
+                              )}
+                              <MathRenderer content={step.content} />
                             </li>
                           ))}
                         </ol>

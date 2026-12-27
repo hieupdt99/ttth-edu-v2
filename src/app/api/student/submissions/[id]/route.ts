@@ -1,5 +1,6 @@
 import { NextResponse } from "next/server";
 import { createAdminClient } from "@/lib/supabase/admin";
+import { normalizeSolutionSteps } from "@/lib/latex/steps";
 import type { EssayGradeItem } from "@/types/database";
 import { isValidUuid, requireStudent } from "../../_auth";
 import {
@@ -144,9 +145,7 @@ export async function GET(
   const questions = (rawQuestions ?? []).map((q) => {
     const maxPoints = Number(q.max_points);
     const studentRawAnswer = answersMap[q.id];
-    const solutionSteps = Array.isArray(q.solution_steps)
-      ? q.solution_steps.filter((s): s is string => typeof s === "string")
-      : [];
+    const solutionSteps = normalizeSolutionSteps(q.solution_steps);
 
     if (q.part_type === "mcq") {
       const graded = gradeMcq(studentRawAnswer, q.correct_answer, maxPoints);

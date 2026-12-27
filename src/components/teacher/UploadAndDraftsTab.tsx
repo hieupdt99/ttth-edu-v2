@@ -15,6 +15,8 @@ import {
   Upload,
 } from "lucide-react";
 import { parseTexExam, type ParsedTexExam } from "@/lib/latex/parser";
+import { runWithConcurrency } from "@/lib/async-pool";
+import type { SolutionStep } from "@/types/database";
 import type { ExamSummary } from "./types";
 import { formatDateTimeVi, fromDatetimeLocalValue } from "./format";
 
@@ -35,6 +37,7 @@ export function UploadAndDraftsTab({
   const fileInputRef = useRef<HTMLInputElement>(null);
 
   const [sourceFilename, setSourceFilename] = useState("");
+  const [rawTexSource, setRawTexSource] = useState("");
   const [parsed, setParsed] = useState<ParsedTexExam | null>(null);
   const [title, setTitle] = useState("");
   const [grade, setGrade] = useState<10 | 11 | 12>(12);
@@ -62,6 +65,7 @@ export function UploadAndDraftsTab({
       const raw = await file.text();
       const result = parseTexExam(raw);
       setSourceFilename(file.name);
+      setRawTexSource(raw);
       setParsed(result);
       const fallbackTitle = file.name.replace(/\.tex$/i, "").replace(/[_-]+/g, " ").trim();
       setTitle(result.title?.trim() || fallbackTitle || "Đề thi thử mới");
@@ -108,6 +112,8 @@ export function UploadAndDraftsTab({
       // Optional AI classification (chunked 6 questions/request to prevent Vercel 504)
       if (autoClassifyAi) {
         const total = working.length;
+        let invalidTotal = 0;
+        let aiErrorMessage: string | null = null;
         setProgressText(`Đang phân loại 79 bài KNTT bằng AI (0/${total} câu)...`);
         setProgressRatio(0);
         for (let i = 0; i < working.length; i += AI_CLIENT_CHUNK_SIZE) {
@@ -120,6 +126,8 @@ export function UploadAndDraftsTab({
                 id: q.tempId,
                 stem: q.stem,
                 options: q.options,
+                correctAnswer: q.correctAnswer,
+                maxPoints: q.maxPoints,
                 rawSolution: q.rawSolution,
                 partType: q.partType,
               })),
@@ -142,16 +150,18 @@ export function UploadAndDraftsTab({
                 item.topicCode = matched.topic_code;
                 item.difficulty = matched.difficulty;
                 item.id6Code = matched.id6_code;
+              } else {
+                invalidTotal += 1;
               }
             }
           } else {
             const errBody = (await aiRes.json().catch(() => ({}))) as {
               error?: string;
             };
-            setNotice(
-              `Cảnh báo AI phân loại (${i}/${total}): ${errBody.error || "bỏ qua tự động gắn mã, bạn có thể phân loại lại trong trình biên tập."}`,
-            );
-            break;
+            aiErrorMessage =
+              errBody.error ||
+              "Một số câu chưa thể tự động gắn mã, bạn có thể phân loại lại trong trình biên tập.";
+            invalidTotal += chunk.length;
           }
           const done = Math.min(i + chunk.length, total);
           setProgressText(
@@ -159,50 +169,64 @@ export function UploadAndDraftsTab({
           );
           setProgressRatio(Math.round((done / total) * 100));
         }
+        if (aiErrorMessage) {
+          setNotice(`Cảnh báo AI phân loại: ${aiErrorMessage}`);
+        } else if (invalidTotal > 0) {
+          setNotice(
+            `Có ${invalidTotal}/${total} câu chưa khớp mã 79 bài KNTT — bạn có thể kiểm tra lại trong trình duyệt đề.`,
+          );
+        }
       }
 
-      // Optional AI step splitting (chunked 6 questions/request to prevent Vercel 504)
+      // Optional AI step splitting (chunked 5 questions/request, concurrency = 3, compact payload)
       if (autoSplitStepsAi) {
         const withSolutions = working.filter((q) => q.rawSolution?.trim());
         if (withSolutions.length > 0) {
+          const SPLIT_CHUNK_SIZE = 5;
+          const SPLIT_CONCURRENCY = 3;
           const total = withSolutions.length;
+          const chunks: (typeof withSolutions)[] = [];
+          for (let i = 0; i < withSolutions.length; i += SPLIT_CHUNK_SIZE) {
+            chunks.push(withSolutions.slice(i, i + SPLIT_CHUNK_SIZE));
+          }
+          let done = 0;
           setProgressText(`Đang tách bước lời giải bằng AI (0/${total} câu)...`);
           setProgressRatio(0);
-          for (let i = 0; i < withSolutions.length; i += AI_CLIENT_CHUNK_SIZE) {
-            const chunk = withSolutions.slice(i, i + AI_CLIENT_CHUNK_SIZE);
-            const splitRes = await fetch("/api/ai/split-steps", {
-              method: "POST",
-              headers: { "Content-Type": "application/json" },
-              body: JSON.stringify({
-                questions: chunk.map((q) => ({
-                  id: q.tempId,
-                  stem: q.stem,
-                  rawSolution: q.rawSolution ?? "",
-                })),
-              }),
-            });
-            if (splitRes.ok) {
-              const splitData = (await splitRes.json()) as {
-                results?: Array<{ id: string; steps: string[] }>;
-              };
-              const map = new Map(
-                (splitData.results ?? []).map((r) => [r.id, r.steps]),
-              );
-              for (const item of chunk) {
-                const steps = map.get(item.tempId);
-                if (steps && steps.length > 0) {
-                  item.solutionSteps = steps;
+
+          await runWithConcurrency(chunks, SPLIT_CONCURRENCY, async (chunk) => {
+            try {
+              const splitRes = await fetch("/api/ai/split-steps", {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({
+                  questions: chunk.map((q) => ({
+                    id: q.tempId,
+                    type: q.partType,
+                    raw_solution: q.rawSolution ?? "",
+                  })),
+                }),
+              });
+              if (splitRes.ok) {
+                const splitData = (await splitRes.json()) as {
+                  results?: Array<{ id: string; steps: SolutionStep[] }>;
+                };
+                const map = new Map(
+                  (splitData.results ?? []).map((r) => [r.id, r.steps]),
+                );
+                for (const item of chunk) {
+                  const steps = map.get(item.tempId);
+                  if (steps && steps.length > 0) {
+                    item.solutionSteps = steps;
+                  }
                 }
               }
-            } else {
-              break;
+            } finally {
+              done += chunk.length;
+              const clampedDone = Math.min(done, total);
+              setProgressText(`Đang tách ${clampedDone}/${total} câu...`);
+              setProgressRatio(Math.round((clampedDone / total) * 100));
             }
-            const done = Math.min(i + chunk.length, total);
-            setProgressText(
-              `Đang tách bước lời giải bằng AI (${done}/${total} câu)...`,
-            );
-            setProgressRatio(Math.round((done / total) * 100));
-          }
+          });
         }
       }
 
@@ -233,8 +257,17 @@ export function UploadAndDraftsTab({
         return;
       }
 
+      if (rawTexSource.trim()) {
+        try {
+          localStorage.setItem(`ttth_v2_source_tex_${data.exam.id}`, rawTexSource);
+        } catch {
+          // Ignore localStorage quota errors
+        }
+      }
+
       setParsed(null);
       setSourceFilename("");
+      setRawTexSource("");
       setTitle("");
       await onRefresh();
       router.push(`/teacher/exams/${data.exam.id}/edit`);

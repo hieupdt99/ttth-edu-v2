@@ -2,12 +2,14 @@ import { NextResponse } from "next/server";
 import { requireTeacher } from "../_auth";
 import { createAdminClient } from "@/lib/supabase/admin";
 import { parseId6, validateId6 } from "@/lib/curriculum/kntt";
+import { normalizeSolutionSteps } from "@/lib/latex/steps";
 import type {
   DifficultyLevel,
   ExamStatus,
   Json,
   QuestionPartType,
   ScoringConfig,
+  SolutionStep,
 } from "@/types/database";
 
 const VALID_PARTS = new Set<QuestionPartType>([
@@ -32,7 +34,7 @@ interface QuestionInput {
   options?: Json | null;
   correctAnswer?: string | null;
   rawSolution?: string | null;
-  solutionSteps?: string[];
+  solutionSteps?: Array<SolutionStep | string>;
 }
 
 export async function GET(request: Request) {
@@ -211,9 +213,7 @@ function normalizeQuestionPayload(
     }
   }
 
-  const steps = Array.isArray(q.solutionSteps)
-    ? q.solutionSteps.filter((s): s is string => typeof s === "string")
-    : [];
+  const steps = normalizeSolutionSteps(q.solutionSteps);
 
   return {
     exam_id: examId,
