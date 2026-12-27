@@ -23,7 +23,7 @@ interface BulkImportStudentsModalProps {
   classes: ClassWithCount[];
   existingUsernames: Set<string>;
   onClose: () => void;
-  onImported: () => void;
+  onImported: (created: CreatedAccountItem[]) => void;
 }
 
 interface ParsedStudentRow {
@@ -46,6 +46,7 @@ interface CreatedAccountItem {
   classId: string | null;
   className: string;
   grade: number | null;
+  createdAt?: string;
 }
 
 function buildPreviewRows(
@@ -371,11 +372,14 @@ export function BulkImportStudentsModal({
         setError(data.error || "Không thể nhập danh sách học sinh.");
         return;
       }
+      const createdList = data.created ?? [];
       setImportResult({
-        created: data.created ?? [],
+        created: createdList,
         failed: data.failed ?? [],
       });
-      onImported();
+      if (createdList.length > 0) {
+        onImported(createdList);
+      }
     } catch {
       setError("Lỗi mạng khi tạo tài khoản hàng loạt.");
     } finally {

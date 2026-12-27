@@ -57,6 +57,12 @@ export async function updateSession(request: NextRequest) {
   const isLoginRoute = pathname === "/login";
   const isRootRoute = pathname === "/";
 
+  // API routes (/api/teacher/**, /api/student/**, /api/ai/**) strictly verify
+  // user, role and is_locked themselves — avoid an extra duplicate `profiles` query here.
+  if (isApiRoute) {
+    return supabaseResponse;
+  }
+
   // Unauthenticated visitor
   if (!user) {
     if (isTeacherRoute || isStudentRoute || isRootRoute) {
@@ -68,7 +74,7 @@ export async function updateSession(request: NextRequest) {
     return supabaseResponse;
   }
 
-  // Authenticated user: fetch role & lock state
+  // Authenticated user (page routes): fetch role & lock state for redirect rules
   const { data: profile } = await supabase
     .from("profiles")
     .select("role, is_locked")
@@ -77,19 +83,6 @@ export async function updateSession(request: NextRequest) {
 
   if (!profile || profile.is_locked) {
     await supabase.auth.signOut();
-    if (isApiRoute) {
-      return copyResponseState(
-        supabaseResponse,
-        NextResponse.json(
-          {
-            error: profile?.is_locked
-              ? "Tài khoản đã bị khóa."
-              : "Tài khoản chưa được cấp hồ sơ trên hệ thống.",
-          },
-          { status: 403 },
-        ),
-      );
-    }
     if (!isLoginRoute) {
       const url = request.nextUrl.clone();
       url.pathname = "/login";

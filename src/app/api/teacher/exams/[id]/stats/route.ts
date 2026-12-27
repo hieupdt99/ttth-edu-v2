@@ -25,7 +25,7 @@ type RouteContext = { params: Promise<{ id: string }> };
 
 const ACTIVE_SESSION_GRACE_MS = 120_000;
 
-export async function GET(_request: Request, context: RouteContext) {
+export async function GET(request: Request, context: RouteContext) {
   const auth = await requireTeacher();
   if (!auth.ok) return auth.response;
 
@@ -37,23 +37,144 @@ export async function GET(_request: Request, context: RouteContext) {
     );
   }
 
+  const url = new URL(request.url);
+  const mode = url.searchParams.get("mode");
   const admin = createAdminClient();
+
+  // Lightweight polling mode for the 30s "Đang làm bài" live monitor:
+  // NEVER pulls exam_questions, answers, focus_logs, or essay_grades.
+  if (mode === "active") {
+    const [
+      { data: exam, error: examError },
+      { data: openSessions },
+      { data: submittedKeysRows },
+    ] = await Promise.all([
+      admin
+        .from("mock_exams")
+        .select("id, status, duration_minutes, close_at")
+        .eq("id", id)
+        .maybeSingle(),
+      admin
+        .from("exam_attempt_sessions")
+        .select(
+          "id, student_id, attempt_number, started_at, profiles(id, full_name, username, classes(id, name, grade))",
+        )
+        .eq("exam_id", id)
+        .is("submitted_at", null)
+        .order("started_at", { ascending: false }),
+      admin
+        .from("exam_submissions")
+        .select("student_id, attempt_number")
+        .eq("exam_id", id),
+    ]);
+
+    if (examError || !exam) {
+      return NextResponse.json(
+        { error: "Không tìm thấy đề thi thử." },
+        { status: 404 },
+      );
+    }
+
+    const now = new Date();
+    const nowMs = now.getTime();
+    const submittedAttemptKeys = new Set(
+      (submittedKeysRows ?? []).map((s) => `${s.student_id}:${s.attempt_number}`),
+    );
+    const closeMs = exam.close_at ? Date.parse(exam.close_at) : null;
+    const durationLimitMs = exam.duration_minutes * 60_000;
+
+    const activeSessions =
+      exam.status !== "published" ||
+      (closeMs !== null && nowMs > closeMs + ACTIVE_SESSION_GRACE_MS)
+        ? []
+        : (openSessions ?? [])
+            .filter((sess) => {
+              if (
+                submittedAttemptKeys.has(
+                  `${sess.student_id}:${sess.attempt_number}`,
+                )
+              ) {
+                return false;
+              }
+              const startedMs = Date.parse(sess.started_at);
+              if (!Number.isFinite(startedMs)) return false;
+              return (
+                nowMs - startedMs <= durationLimitMs + ACTIVE_SESSION_GRACE_MS
+              );
+            })
+            .map((sess) => {
+              const profRaw = sess.profiles as unknown;
+              const prof = Array.isArray(profRaw) ? profRaw[0] : profRaw;
+              const pObj =
+                prof && typeof prof === "object"
+                  ? (prof as {
+                      id: string;
+                      full_name: string;
+                      username: string | null;
+                      classes?: unknown;
+                    })
+                  : null;
+              const clsRaw = pObj?.classes;
+              const cls = Array.isArray(clsRaw) ? clsRaw[0] : clsRaw;
+              const cObj =
+                cls && typeof cls === "object" && "name" in cls
+                  ? (cls as { id: string; name: string; grade: number })
+                  : null;
+
+              const startedMs = Date.parse(sess.started_at);
+              const elapsedSeconds = Math.max(
+                0,
+                Math.round((nowMs - startedMs) / 1000),
+              );
+              const remainingSeconds = Math.max(
+                0,
+                Math.round((durationLimitMs - (nowMs - startedMs)) / 1000),
+              );
+
+              return {
+                id: sess.id,
+                student_id: sess.student_id,
+                student_name: pObj?.full_name ?? "Học sinh",
+                username: pObj?.username ?? "",
+                class_name: cObj?.name ?? "Chưa phân lớp",
+                attempt_number: sess.attempt_number,
+                started_at: sess.started_at,
+                elapsed_seconds: elapsedSeconds,
+                remaining_seconds: remainingSeconds,
+                tab_switch_count: 0,
+              };
+            });
+
+    return NextResponse.json({
+      activeSessions,
+      serverNow: now.toISOString(),
+    });
+  }
+
   const [
     { data: exam, error: examError },
     { data: questions },
     { data: submissions },
     { data: openSessions },
   ] = await Promise.all([
-    admin.from("mock_exams").select("*").eq("id", id).maybeSingle(),
+    admin
+      .from("mock_exams")
+      .select(
+        "id, title, grade, duration_minutes, status, enable_proctoring, max_attempts, open_at, close_at, scoring_config",
+      )
+      .eq("id", id)
+      .maybeSingle(),
     admin
       .from("exam_questions")
-      .select("*")
+      .select(
+        "id, order_index, part_type, max_points, topic_code, difficulty, id6_code, options, correct_answer",
+      )
       .eq("exam_id", id)
       .order("order_index", { ascending: true }),
     admin
       .from("exam_submissions")
       .select(
-        "*, profiles(id, full_name, username, class_id, classes(id, name, grade))",
+        "id, student_id, attempt_number, status, answers, auto_score, essay_score, total_score, essay_grades, tab_switch_count, total_away_seconds, started_at, submitted_at, graded_at, profiles(id, full_name, username, class_id, classes(id, name, grade))",
       )
       .eq("exam_id", id)
       .order("submitted_at", { ascending: false }),

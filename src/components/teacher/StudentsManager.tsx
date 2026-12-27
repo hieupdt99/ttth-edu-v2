@@ -161,14 +161,49 @@ export function StudentsManager() {
           grade: classGradeInput,
         }),
       });
-      const data = (await res.json()) as { error?: string };
+      const data = (await res.json()) as {
+        classItem?: ClassWithCount;
+        error?: string;
+      };
       if (!res.ok) {
         setError(data.error || "Không thể lưu thông tin lớp.");
         return;
       }
+      if (data.classItem) {
+        const saved = data.classItem;
+        if (editingClass) {
+          setClasses((prev) =>
+            prev
+              .map((c) => (c.id === saved.id ? saved : c))
+              .sort(
+                (a, b) =>
+                  a.grade - b.grade || a.name.localeCompare(b.name, "vi"),
+              ),
+          );
+          setStudents((prev) =>
+            prev.map((s) =>
+              s.class_id === saved.id
+                ? {
+                    ...s,
+                    class: {
+                      id: saved.id,
+                      name: saved.name,
+                      grade: saved.grade,
+                    },
+                  }
+                : s,
+            ),
+          );
+        } else {
+          setClasses((prev) =>
+            [...prev, saved].sort(
+              (a, b) => a.grade - b.grade || a.name.localeCompare(b.name, "vi"),
+            ),
+          );
+        }
+      }
       setClassModalOpen(false);
       setNotice(editingClass ? "Đã cập nhật lớp học." : "Đã tạo lớp mới.");
-      await loadAll();
     } catch {
       setError("Lỗi mạng khi lưu lớp.");
     } finally {
@@ -191,9 +226,14 @@ export function StudentsManager() {
         setError(data.error || "Không thể xóa lớp.");
         return;
       }
+      setClasses((prev) => prev.filter((c) => c.id !== cls.id));
+      setStudents((prev) =>
+        prev.map((s) =>
+          s.class_id === cls.id ? { ...s, class_id: null, class: null } : s,
+        ),
+      );
       if (classFilter === cls.id) setClassFilter("all");
       setNotice(`Đã xóa lớp "${cls.name}".`);
-      await loadAll();
     } catch {
       setError("Lỗi mạng khi xóa lớp.");
     }
@@ -232,10 +272,37 @@ export function StudentsManager() {
             classId: stuClassId || null,
           }),
         });
-        const data = (await res.json()) as { error?: string };
+        const data = (await res.json()) as {
+          student?: StudentWithClass;
+          error?: string;
+        };
         if (!res.ok) {
           setError(data.error || "Không thể cập nhật học sinh.");
           return;
+        }
+        if (data.student) {
+          const updated = data.student;
+          const prevClassId = editingStudent.class_id;
+          const nextClassId = updated.class_id;
+          setStudents((prev) =>
+            prev.map((s) => (s.id === updated.id ? updated : s)),
+          );
+          if (prevClassId !== nextClassId) {
+            setClasses((prev) =>
+              prev.map((c) => {
+                if (c.id === prevClassId) {
+                  return {
+                    ...c,
+                    student_count: Math.max(0, c.student_count - 1),
+                  };
+                }
+                if (c.id === nextClassId) {
+                  return { ...c, student_count: c.student_count + 1 };
+                }
+                return c;
+              }),
+            );
+          }
         }
         setNotice("Đã cập nhật thông tin học sinh.");
       } else {
@@ -249,15 +316,30 @@ export function StudentsManager() {
             classId: stuClassId || null,
           }),
         });
-        const data = (await res.json()) as { error?: string };
+        const data = (await res.json()) as {
+          student?: StudentWithClass;
+          error?: string;
+        };
         if (!res.ok) {
           setError(data.error || "Không thể thêm học sinh.");
           return;
         }
+        if (data.student) {
+          const created = data.student;
+          setStudents((prev) => [created, ...prev]);
+          if (created.class_id) {
+            setClasses((prev) =>
+              prev.map((c) =>
+                c.id === created.class_id
+                  ? { ...c, student_count: c.student_count + 1 }
+                  : c,
+              ),
+            );
+          }
+        }
         setNotice(`Đã tạo tài khoản học sinh "${stuUsername.trim()}".`);
       }
       setStudentModalOpen(false);
-      await loadAll();
     } catch {
       setError("Lỗi mạng khi lưu học sinh.");
     } finally {
@@ -267,23 +349,31 @@ export function StudentsManager() {
 
   async function handleToggleLock(stu: StudentWithClass) {
     setError(null);
+    const nextLocked = !stu.is_locked;
     try {
       const res = await fetch(`/api/teacher/students/${stu.id}`, {
         method: "PATCH",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ isLocked: !stu.is_locked }),
+        body: JSON.stringify({ isLocked: nextLocked }),
       });
-      const data = (await res.json()) as { error?: string };
+      const data = (await res.json()) as {
+        student?: StudentWithClass;
+        error?: string;
+      };
       if (!res.ok) {
         setError(data.error || "Không thể đổi trạng thái khóa.");
         return;
       }
+      setStudents((prev) =>
+        prev.map((s) =>
+          s.id === stu.id ? (data.student ?? { ...s, is_locked: nextLocked }) : s,
+        ),
+      );
       setNotice(
-        !stu.is_locked
+        nextLocked
           ? `Đã khóa tài khoản "${stu.username}".`
           : `Đã mở khóa tài khoản "${stu.username}".`,
       );
-      await loadAll();
     } catch {
       setError("Lỗi mạng khi cập nhật trạng thái.");
     }
@@ -330,8 +420,17 @@ export function StudentsManager() {
         setError(data.error || "Không thể xóa học sinh.");
         return;
       }
+      setStudents((prev) => prev.filter((s) => s.id !== stu.id));
+      if (stu.class_id) {
+        setClasses((prev) =>
+          prev.map((c) =>
+            c.id === stu.class_id
+              ? { ...c, student_count: Math.max(0, c.student_count - 1) }
+              : c,
+          ),
+        );
+      }
       setNotice(`Đã xóa học sinh "${stu.full_name}".`);
-      await loadAll();
     } catch {
       setError("Lỗi mạng khi xóa học sinh.");
     }
@@ -952,8 +1051,45 @@ export function StudentsManager() {
         classes={classes}
         existingUsernames={existingUsernames}
         onClose={() => setBulkOpen(false)}
-        onImported={() => {
-          void loadAll();
+        onImported={(createdItems) => {
+          const addedStudents: StudentWithClass[] = createdItems.map((item) => ({
+            id: item.id,
+            full_name: item.fullName,
+            username: item.username,
+            role: "student",
+            class_id: item.classId,
+            is_locked: false,
+            created_at: item.createdAt ?? new Date().toISOString(),
+            class:
+              item.classId && item.className && item.grade !== null
+                ? {
+                    id: item.classId,
+                    name: item.className,
+                    grade: item.grade,
+                  }
+                : null,
+          }));
+          setStudents((prev) => [...addedStudents, ...prev]);
+
+          const deltaByClass = new Map<string, number>();
+          for (const item of createdItems) {
+            if (item.classId) {
+              deltaByClass.set(
+                item.classId,
+                (deltaByClass.get(item.classId) ?? 0) + 1,
+              );
+            }
+          }
+          if (deltaByClass.size > 0) {
+            setClasses((prev) =>
+              prev.map((c) => {
+                const delta = deltaByClass.get(c.id);
+                return delta
+                  ? { ...c, student_count: c.student_count + delta }
+                  : c;
+              }),
+            );
+          }
         }}
       />
     </div>

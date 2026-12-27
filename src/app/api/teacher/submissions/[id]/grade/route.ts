@@ -108,7 +108,7 @@ export async function PATCH(request: Request, context: RouteContext) {
       graded_at: markGraded ? new Date().toISOString() : null,
     })
     .eq("id", id)
-    .select("*")
+    .select("id, status, auto_score, essay_score, total_score, essay_grades, graded_at")
     .single();
 
   if (updError || !updated) {

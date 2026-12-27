@@ -162,15 +162,32 @@ export async function POST(
     );
   }
 
-  const { data: existingSubs, error: subsError } = await admin
-    .from("exam_submissions")
-    .select("attempt_number")
-    .eq("exam_id", examId)
-    .eq("student_id", auth.user.id);
+  const [
+    { data: existingSubs, error: subsError },
+    { data: questions, error: questionsError },
+  ] = await Promise.all([
+    admin
+      .from("exam_submissions")
+      .select("attempt_number")
+      .eq("exam_id", examId)
+      .eq("student_id", auth.user.id),
+    admin
+      .from("exam_questions")
+      .select("id, order_index, part_type, max_points, options, correct_answer")
+      .eq("exam_id", examId)
+      .order("order_index", { ascending: true }),
+  ]);
 
   if (subsError) {
     return NextResponse.json(
       { error: "Không thể kiểm tra số lượt làm bài." },
+      { status: 500 },
+    );
+  }
+
+  if (questionsError || !questions) {
+    return NextResponse.json(
+      { error: "Không thể tải dữ liệu chấm điểm." },
       { status: 500 },
     );
   }
@@ -225,20 +242,6 @@ export async function POST(
     return NextResponse.json(
       { error: "Đã quá thời gian làm bài cho phép của đề thi này." },
       { status: 403 },
-    );
-  }
-
-  // Lấy đáp án gốc phía server để chấm điểm
-  const { data: questions, error: questionsError } = await admin
-    .from("exam_questions")
-    .select("id, order_index, part_type, max_points, options, correct_answer")
-    .eq("exam_id", examId)
-    .order("order_index", { ascending: true });
-
-  if (questionsError || !questions) {
-    return NextResponse.json(
-      { error: "Không thể tải dữ liệu chấm điểm." },
-      { status: 500 },
     );
   }
 

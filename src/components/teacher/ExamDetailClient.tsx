@@ -92,18 +92,69 @@ export function ExamDetailClient({ examId }: ExamDetailClientProps) {
     [examId],
   );
 
+  const loadActiveSessions = useCallback(async () => {
+    if (
+      typeof document !== "undefined" &&
+      document.visibilityState !== "visible"
+    ) {
+      return;
+    }
+    setRefreshing(true);
+    try {
+      const res = await fetch(
+        `/api/teacher/exams/${examId}/stats?mode=active`,
+        { cache: "no-store" },
+      );
+      if (!res.ok) return;
+      const json = (await res.json()) as {
+        activeSessions?: ExamStatsPayload["activeSessions"];
+        serverNow?: string;
+      };
+      if (Array.isArray(json.activeSessions)) {
+        setData((prev) =>
+          prev
+            ? {
+                ...prev,
+                activeSessions: json.activeSessions!,
+                serverNow: json.serverNow ?? prev.serverNow,
+              }
+            : prev,
+        );
+      }
+    } catch {
+      // Ignore transient polling errors
+    } finally {
+      setRefreshing(false);
+    }
+  }, [examId]);
+
   useEffect(() => {
     void loadStats(false);
   }, [loadStats]);
 
-  // 30s auto-refresh for active ("Đang làm bài") sessions
+  // 30s lightweight auto-refresh for active ("Đang làm bài") sessions.
+  // Automatically pauses when the browser tab is hidden and always clears interval on unmount.
   useEffect(() => {
     if (!autoRefresh) return;
+
     const timer = window.setInterval(() => {
-      void loadStats(true);
+      if (document.visibilityState === "visible") {
+        void loadActiveSessions();
+      }
     }, 30_000);
-    return () => window.clearInterval(timer);
-  }, [autoRefresh, loadStats]);
+
+    const handleVisibilityChange = () => {
+      if (document.visibilityState === "visible") {
+        void loadActiveSessions();
+      }
+    };
+    document.addEventListener("visibilitychange", handleVisibilityChange);
+
+    return () => {
+      window.clearInterval(timer);
+      document.removeEventListener("visibilitychange", handleVisibilityChange);
+    };
+  }, [autoRefresh, loadActiveSessions]);
 
   const classOptions = useMemo(() => {
     if (!data) return [];

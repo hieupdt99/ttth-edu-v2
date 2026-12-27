@@ -37,7 +37,7 @@ export async function requireTeacher(): Promise<
 
   const { data: profile, error: profileError } = await supabase
     .from("profiles")
-    .select("*")
+    .select("id, full_name, username, role, class_id, is_locked, created_at")
     .eq("id", user.id)
     .maybeSingle();
 

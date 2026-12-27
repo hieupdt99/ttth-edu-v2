@@ -21,11 +21,15 @@ import { formatDateTimeVi, fromDatetimeLocalValue } from "./format";
 interface UploadAndDraftsTabProps {
   draftExams: ExamSummary[];
   onRefresh: () => Promise<void>;
+  onExamUpdated: (examId: string, patch: Partial<ExamSummary>) => void;
+  onExamDeleted: (examId: string) => void;
 }
 
 export function UploadAndDraftsTab({
   draftExams,
   onRefresh,
+  onExamUpdated,
+  onExamDeleted,
 }: UploadAndDraftsTabProps) {
   const router = useRouter();
   const fileInputRef = useRef<HTMLInputElement>(null);
@@ -252,12 +256,15 @@ export function UploadAndDraftsTab({
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ status: "published" }),
       });
-      const data = (await res.json()) as { error?: string };
+      const data = (await res.json()) as {
+        exam?: Partial<ExamSummary>;
+        error?: string;
+      };
       if (!res.ok) {
         setError(data.error || "Không thể xuất bản đề.");
         return;
       }
-      await onRefresh();
+      onExamUpdated(examId, data.exam ?? { status: "published" });
       setNotice("Đã xuất bản đề thi thành công.");
     } finally {
       setBusyExamId(null);
@@ -278,7 +285,7 @@ export function UploadAndDraftsTab({
         setError(data.error || "Không thể xóa đề nháp.");
         return;
       }
-      await onRefresh();
+      onExamDeleted(exam.id);
       setNotice(`Đã xóa đề nháp "${exam.title}".`);
     } finally {
       setBusyExamId(null);

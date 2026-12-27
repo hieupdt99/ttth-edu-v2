@@ -67,15 +67,35 @@ export async function GET(
     );
   }
 
-  const { data: existingSubs, error: subsError } = await admin
-    .from("exam_submissions")
-    .select("attempt_number")
-    .eq("exam_id", examId)
-    .eq("student_id", auth.user.id);
+  // Fetch submissions count and safe questions in parallel (never select correct_answer / solution fields)
+  const [
+    { data: existingSubs, error: subsError },
+    { data: rawQuestions, error: questionsError },
+  ] = await Promise.all([
+    admin
+      .from("exam_submissions")
+      .select("attempt_number")
+      .eq("exam_id", examId)
+      .eq("student_id", auth.user.id),
+    admin
+      .from("exam_questions")
+      .select(
+        "id, exam_id, order_index, part_type, max_points, topic_code, difficulty, id6_code, stem, image_url, options, created_at",
+      )
+      .eq("exam_id", examId)
+      .order("order_index", { ascending: true }),
+  ]);
 
   if (subsError) {
     return NextResponse.json(
       { error: "Không thể kiểm tra số lượt làm bài." },
+      { status: 500 },
+    );
+  }
+
+  if (questionsError) {
+    return NextResponse.json(
+      { error: "Không thể tải danh sách câu hỏi của đề thi." },
       { status: 500 },
     );
   }
@@ -146,23 +166,6 @@ export async function GET(
     } else if (insertedSession?.started_at) {
       attemptStartedAt = insertedSession.started_at;
     }
-  }
-
-  // CHỈ SELECT ĐÚNG CÁC CỘT AN TOÀN — tuyệt đối không select correct_answer,
-  // raw_solution, hay solution_steps.
-  const { data: rawQuestions, error: questionsError } = await admin
-    .from("exam_questions")
-    .select(
-      "id, exam_id, order_index, part_type, max_points, topic_code, difficulty, id6_code, stem, image_url, options, created_at",
-    )
-    .eq("exam_id", examId)
-    .order("order_index", { ascending: true });
-
-  if (questionsError) {
-    return NextResponse.json(
-      { error: "Không thể tải danh sách câu hỏi của đề thi." },
-      { status: 500 },
-    );
   }
 
   const safeQuestions: StudentSafeQuestion[] = (rawQuestions ?? []).map(

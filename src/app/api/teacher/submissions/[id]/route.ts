@@ -20,7 +20,7 @@ export async function GET(_request: Request, context: RouteContext) {
   const { data: submission, error: subError } = await admin
     .from("exam_submissions")
     .select(
-      "*, profiles(id, full_name, username, classes(id, name, grade)), mock_exams(id, title, grade, duration_minutes, enable_proctoring)",
+      "id, exam_id, student_id, attempt_number, status, answers, auto_score, essay_score, total_score, essay_grades, tab_switch_count, total_away_seconds, focus_logs, essay_images_cleaned, started_at, submitted_at, graded_at, profiles(id, full_name, username, classes(id, name, grade)), mock_exams(id, title, grade, duration_minutes, enable_proctoring)",
     )
     .eq("id", id)
     .maybeSingle();
@@ -39,12 +39,16 @@ export async function GET(_request: Request, context: RouteContext) {
   ] = await Promise.all([
     admin
       .from("exam_questions")
-      .select("*")
+      .select(
+        "id, exam_id, order_index, part_type, max_points, topic_code, difficulty, id6_code, stem, image_url, options, correct_answer, raw_solution, solution_steps",
+      )
       .eq("exam_id", submission.exam_id)
       .order("order_index", { ascending: true }),
     admin
       .from("essay_images")
-      .select("*")
+      .select(
+        "id, submission_id, question_id, storage_path, file_size_bytes, order_index, created_at",
+      )
       .eq("submission_id", id)
       .order("order_index", { ascending: true }),
     admin
@@ -57,18 +61,26 @@ export async function GET(_request: Request, context: RouteContext) {
       .limit(1),
   ]);
 
-  // Create Signed URLs (1 hour) for private essay-submissions bucket
-  const signedImages = await Promise.all(
-    (images ?? []).map(async (img) => {
-      const { data: signed } = await admin.storage
-        .from("essay-submissions")
-        .createSignedUrl(img.storage_path, 3600);
-      return {
-        ...img,
-        signed_url: signed?.signedUrl ?? null,
-      };
-    }),
-  );
+  // Create Signed URLs in 1 batched call (1 hour) for private essay-submissions bucket
+  const imageList = images ?? [];
+  const signedMap = new Map<string, string>();
+  if (imageList.length > 0) {
+    const { data: signedBatch } = await admin.storage
+      .from("essay-submissions")
+      .createSignedUrls(
+        imageList.map((img) => img.storage_path),
+        3600,
+      );
+    for (const item of signedBatch ?? []) {
+      if (item.path && item.signedUrl) {
+        signedMap.set(item.path, item.signedUrl);
+      }
+    }
+  }
+  const signedImages = imageList.map((img) => ({
+    ...img,
+    signed_url: signedMap.get(img.storage_path) ?? null,
+  }));
 
   const profRaw = submission.profiles as unknown;
   const prof = Array.isArray(profRaw) ? profRaw[0] : profRaw;

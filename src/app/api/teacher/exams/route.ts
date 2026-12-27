@@ -45,7 +45,9 @@ export async function GET(request: Request) {
   const admin = createAdminClient();
   let query = admin
     .from("mock_exams")
-    .select("*")
+    .select(
+      "id, title, source_filename, grade, duration_minutes, status, max_attempts, open_at, close_at, enable_proctoring, scoring_config, created_by, created_at, published_at",
+    )
     .order("created_at", { ascending: false });
 
   if (VALID_STATUSES.has(statusFilter as ExamStatus)) {

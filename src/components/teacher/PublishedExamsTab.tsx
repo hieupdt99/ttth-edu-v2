@@ -24,13 +24,15 @@ import {
 
 interface PublishedExamsTabProps {
   exams: ExamSummary[];
-  onRefresh: () => Promise<void>;
+  onExamUpdated: (examId: string, patch: Partial<ExamSummary>) => void;
+  onExamDeleted: (examId: string) => void;
   onOpenSubmissions: (examId: string) => void;
 }
 
 export function PublishedExamsTab({
   exams,
-  onRefresh,
+  onExamUpdated,
+  onExamDeleted,
   onOpenSubmissions,
 }: PublishedExamsTabProps) {
   const [busyId, setBusyId] = useState<string | null>(null);
@@ -72,13 +74,25 @@ export function PublishedExamsTab({
           duration_minutes: Number(durationMinutes) || 90,
         }),
       });
-      const data = (await res.json()) as { error?: string };
+      const data = (await res.json()) as {
+        exam?: Partial<ExamSummary>;
+        error?: string;
+      };
       if (!res.ok) {
         setError(data.error || "Không thể cập nhật lịch & lượt làm.");
         return;
       }
+      onExamUpdated(
+        scheduleExam.id,
+        data.exam ?? {
+          open_at: fromDatetimeLocalValue(openAt),
+          close_at: fromDatetimeLocalValue(closeAt),
+          max_attempts: maxAttempts.trim() ? Number(maxAttempts) : null,
+          enable_proctoring: enableProctoring,
+          duration_minutes: Number(durationMinutes) || 90,
+        },
+      );
       setScheduleExam(null);
-      await onRefresh();
     } catch {
       setError("Lỗi mạng khi lưu cấu hình.");
     } finally {
@@ -96,12 +110,15 @@ export function PublishedExamsTab({
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ status: nextStatus }),
       });
-      const data = (await res.json()) as { error?: string };
+      const data = (await res.json()) as {
+        exam?: Partial<ExamSummary>;
+        error?: string;
+      };
       if (!res.ok) {
         setError(data.error || "Không thể thay đổi trạng thái đề.");
         return;
       }
-      await onRefresh();
+      onExamUpdated(exam.id, data.exam ?? { status: nextStatus });
     } finally {
       setBusyId(null);
     }
@@ -123,7 +140,7 @@ export function PublishedExamsTab({
         setError(data.error || "Không thể xóa đề.");
         return;
       }
-      await onRefresh();
+      onExamDeleted(exam.id);
     } finally {
       setBusyId(null);
     }

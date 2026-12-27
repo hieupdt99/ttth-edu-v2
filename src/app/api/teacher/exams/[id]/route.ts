@@ -147,11 +147,14 @@ export async function PATCH(request: Request, context: RouteContext) {
   }
 
   const admin = createAdminClient();
-  const { data: existingExam } = await admin
-    .from("mock_exams")
-    .select("*")
-    .eq("id", id)
-    .maybeSingle();
+  const hasQuestionsPatch = Array.isArray(body.questions);
+
+  const [{ data: existingExam }, existingQuestionsRes] = await Promise.all([
+    admin.from("mock_exams").select("*").eq("id", id).maybeSingle(),
+    hasQuestionsPatch
+      ? admin.from("exam_questions").select("id").eq("exam_id", id)
+      : Promise.resolve({ data: null }),
+  ]);
 
   if (!existingExam) {
     return NextResponse.json(
@@ -260,15 +263,43 @@ export async function PATCH(request: Request, context: RouteContext) {
     examPatch.scoring_config = body.scoring_config as unknown as NonNullable<Json>;
   }
 
-  // Sync questions carefully while preserving existing question UUIDs
-  if (Array.isArray(body.questions)) {
-    const { data: existingQuestions } = await admin
-      .from("exam_questions")
-      .select("id")
-      .eq("exam_id", id);
-
-    const existingIds = new Set((existingQuestions ?? []).map((q) => q.id));
+  // Sync questions with bulk upsert / insert / delete while preserving existing question UUIDs
+  if (hasQuestionsPatch && Array.isArray(body.questions)) {
+    const existingIds = new Set(
+      (existingQuestionsRes.data ?? []).map((q) => q.id),
+    );
     const keptIds = new Set<string>();
+    const rowsToUpsert: Array<{
+      id: string;
+      exam_id: string;
+      order_index: number;
+      part_type: QuestionPartType;
+      max_points: number;
+      topic_code: string | null;
+      difficulty: DifficultyLevel | null;
+      id6_code: string | null;
+      stem: string;
+      image_url: string | null;
+      options: Json | null;
+      correct_answer: string | null;
+      raw_solution: string | null;
+      solution_steps: NonNullable<Json>;
+    }> = [];
+    const rowsToInsert: Array<{
+      exam_id: string;
+      order_index: number;
+      part_type: QuestionPartType;
+      max_points: number;
+      topic_code: string | null;
+      difficulty: DifficultyLevel | null;
+      id6_code: string | null;
+      stem: string;
+      image_url: string | null;
+      options: Json | null;
+      correct_answer: string | null;
+      raw_solution: string | null;
+      solution_steps: NonNullable<Json>;
+    }> = [];
     let totalPoints = 0;
 
     for (let i = 0; i < body.questions.length; i++) {
@@ -316,45 +347,48 @@ export async function PATCH(request: Request, context: RouteContext) {
 
       if (q.id && isUuid(q.id) && existingIds.has(q.id)) {
         keptIds.add(q.id);
-        const { error: updErr } = await admin
-          .from("exam_questions")
-          .update(rowData)
-          .eq("id", q.id)
-          .eq("exam_id", id);
-        if (updErr) {
-          return NextResponse.json(
-            { error: `Lỗi cập nhật câu ${i + 1}.` },
-            { status: 500 },
-          );
-        }
+        rowsToUpsert.push({ id: q.id, ...rowData });
       } else {
-        const { data: inserted, error: insErr } = await admin
-          .from("exam_questions")
-          .insert(rowData)
-          .select("id")
-          .single();
-        if (insErr || !inserted) {
-          return NextResponse.json(
-            { error: `Lỗi thêm mới câu ${i + 1}.` },
-            { status: 500 },
-          );
-        }
-        keptIds.add(inserted.id);
+        rowsToInsert.push(rowData);
       }
     }
 
     const toDelete = [...existingIds].filter((qid) => !keptIds.has(qid));
-    if (toDelete.length > 0) {
-      const { error: delErr } = await admin
-        .from("exam_questions")
-        .delete()
-        .in("id", toDelete);
-      if (delErr) {
-        return NextResponse.json(
-          { error: "Không thể xóa câu hỏi đã bỏ." },
-          { status: 500 },
-        );
-      }
+    const [upsertRes, insertRes, deleteRes] = await Promise.all([
+      rowsToUpsert.length > 0
+        ? admin
+            .from("exam_questions")
+            .upsert(rowsToUpsert, { onConflict: "id" })
+        : Promise.resolve({ error: null }),
+      rowsToInsert.length > 0
+        ? admin.from("exam_questions").insert(rowsToInsert)
+        : Promise.resolve({ error: null }),
+      toDelete.length > 0
+        ? admin
+            .from("exam_questions")
+            .delete()
+            .eq("exam_id", id)
+            .in("id", toDelete)
+        : Promise.resolve({ error: null }),
+    ]);
+
+    if (upsertRes.error) {
+      return NextResponse.json(
+        { error: "Lỗi cập nhật danh sách câu hỏi." },
+        { status: 500 },
+      );
+    }
+    if (insertRes.error) {
+      return NextResponse.json(
+        { error: "Lỗi thêm mới câu hỏi." },
+        { status: 500 },
+      );
+    }
+    if (deleteRes.error) {
+      return NextResponse.json(
+        { error: "Không thể xóa câu hỏi đã bỏ." },
+        { status: 500 },
+      );
     }
 
     const currentScoring =
@@ -368,32 +402,33 @@ export async function PATCH(request: Request, context: RouteContext) {
   }
 
   let updatedExam = existingExam;
-  if (Object.keys(examPatch).length > 0) {
-    const { data, error } = await admin
-      .from("mock_exams")
-      .update(examPatch)
-      .eq("id", id)
+  const [examUpdateRes, questionsRes] = await Promise.all([
+    Object.keys(examPatch).length > 0
+      ? admin
+          .from("mock_exams")
+          .update(examPatch)
+          .eq("id", id)
+          .select("*")
+          .single()
+      : Promise.resolve({ data: existingExam, error: null }),
+    admin
+      .from("exam_questions")
       .select("*")
-      .single();
+      .eq("exam_id", id)
+      .order("order_index", { ascending: true }),
+  ]);
 
-    if (error || !data) {
-      return NextResponse.json(
-        { error: "Không thể cập nhật thông tin đề thi." },
-        { status: 500 },
-      );
-    }
-    updatedExam = data;
+  if (examUpdateRes.error || !examUpdateRes.data) {
+    return NextResponse.json(
+      { error: "Không thể cập nhật thông tin đề thi." },
+      { status: 500 },
+    );
   }
-
-  const { data: updatedQuestions } = await admin
-    .from("exam_questions")
-    .select("*")
-    .eq("exam_id", id)
-    .order("order_index", { ascending: true });
+  updatedExam = examUpdateRes.data;
 
   return NextResponse.json({
     exam: updatedExam,
-    questions: updatedQuestions ?? [],
+    questions: questionsRes.data ?? [],
   });
 }
 

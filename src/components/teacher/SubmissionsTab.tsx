@@ -39,6 +39,24 @@ export function SubmissionsTab({
     if (initialExamId) setExamFilter(initialExamId);
   }, [initialExamId]);
 
+  // Load classes once on mount (instead of re-fetching on every filter change)
+  useEffect(() => {
+    let active = true;
+    fetch("/api/teacher/classes")
+      .then((res) => (res.ok ? res.json() : null))
+      .then((clsData: { classes?: ClassWithCount[] } | null) => {
+        if (active && clsData?.classes) {
+          setClasses(clsData.classes);
+        }
+      })
+      .catch(() => {
+        // Ignore non-critical class filter load error
+      });
+    return () => {
+      active = false;
+    };
+  }, []);
+
   const loadData = useCallback(async () => {
     setLoading(true);
     setError(null);
@@ -48,22 +66,15 @@ export function SubmissionsTab({
       if (classFilter !== "all") params.set("classId", classFilter);
       if (statusFilter !== "all") params.set("status", statusFilter);
 
-      const [subRes, clsRes] = await Promise.all([
-        fetch(`/api/teacher/submissions?${params.toString()}`),
-        fetch("/api/teacher/classes"),
-      ]);
+      const subRes = await fetch(`/api/teacher/submissions?${params.toString()}`);
       const subData = (await subRes.json()) as {
         submissions?: SubmissionListItem[];
         error?: string;
-      };
-      const clsData = (await clsRes.json()) as {
-        classes?: ClassWithCount[];
       };
       if (!subRes.ok) {
         throw new Error(subData.error || "Không thể tải danh sách bài nộp.");
       }
       setSubmissions(subData.submissions ?? []);
-      setClasses(clsData.classes ?? []);
     } catch (err) {
       setError(
         err instanceof Error ? err.message : "Lỗi tải danh sách bài nộp.",

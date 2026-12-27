@@ -1,7 +1,11 @@
 import { NextResponse } from "next/server";
 import { createClient } from "@/lib/supabase/server";
 import { createAdminClient } from "@/lib/supabase/admin";
-import { isValidUsername, normalizeUsername } from "@/app/api/teacher/_auth";
+import {
+  isValidUsername,
+  normalizeUsername,
+  studentUsernameToEmail,
+} from "@/app/api/teacher/_auth";
 
 interface LoginRequestBody {
   identifier?: string;
@@ -31,8 +35,14 @@ export async function POST(request: Request) {
 
   const admin = createAdminClient();
   let email = identifier.toLowerCase();
+  let preloadedProfile: {
+    id: string;
+    role: string;
+    is_locked: boolean;
+    full_name: string;
+  } | null = null;
 
-  // If user enters a student username (no '@'), resolve its auth email server-side
+  // If user enters a student username (no '@'), look up profile once and derive email deterministically
   if (!identifier.includes("@")) {
     const normalizedUsername = normalizeUsername(identifier);
     if (!isValidUsername(normalizedUsername)) {
@@ -44,7 +54,7 @@ export async function POST(request: Request) {
 
     const { data: profileByUsername, error: lookupError } = await admin
       .from("profiles")
-      .select("id")
+      .select("id, role, is_locked, full_name")
       .eq("username", normalizedUsername)
       .maybeSingle();
 
@@ -55,17 +65,8 @@ export async function POST(request: Request) {
       );
     }
 
-    const { data: authUserResult, error: authUserError } =
-      await admin.auth.admin.getUserById(profileByUsername.id);
-
-    if (authUserError || !authUserResult.user?.email) {
-      return NextResponse.json(
-        { error: "Sai tài khoản hoặc mật khẩu." },
-        { status: 401 },
-      );
-    }
-
-    email = authUserResult.user.email;
+    preloadedProfile = profileByUsername;
+    email = studentUsernameToEmail(normalizedUsername);
   }
 
   const supabase = await createClient();
@@ -82,18 +83,23 @@ export async function POST(request: Request) {
     );
   }
 
-  const { data: profile, error: profileError } = await admin
-    .from("profiles")
-    .select("role, is_locked, full_name")
-    .eq("id", signInData.user.id)
-    .maybeSingle();
+  // Reuse profile already fetched for username login; otherwise query once for email login
+  let profile = preloadedProfile;
+  if (!profile || profile.id !== signInData.user.id) {
+    const { data: fetchedProfile, error: profileError } = await admin
+      .from("profiles")
+      .select("id, role, is_locked, full_name")
+      .eq("id", signInData.user.id)
+      .maybeSingle();
 
-  if (profileError || !profile) {
-    await supabase.auth.signOut();
-    return NextResponse.json(
-      { error: "Tài khoản chưa được cấp hồ sơ trên hệ thống." },
-      { status: 403 },
-    );
+    if (profileError || !fetchedProfile) {
+      await supabase.auth.signOut();
+      return NextResponse.json(
+        { error: "Tài khoản chưa được cấp hồ sơ trên hệ thống." },
+        { status: 403 },
+      );
+    }
+    profile = fetchedProfile;
   }
 
   if (profile.is_locked) {

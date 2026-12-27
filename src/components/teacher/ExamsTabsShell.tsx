@@ -153,13 +153,28 @@ export function ExamsTabsShell({
             <UploadAndDraftsTab
               draftExams={draftExams}
               onRefresh={loadExams}
+              onExamUpdated={(examId, patch) =>
+                setExams((prev) =>
+                  prev.map((e) => (e.id === examId ? { ...e, ...patch } : e)),
+                )
+              }
+              onExamDeleted={(examId) =>
+                setExams((prev) => prev.filter((e) => e.id !== examId))
+              }
             />
           )}
 
           {activeTab === "published" && (
             <PublishedExamsTab
               exams={publishedExams}
-              onRefresh={loadExams}
+              onExamUpdated={(examId, patch) =>
+                setExams((prev) =>
+                  prev.map((e) => (e.id === examId ? { ...e, ...patch } : e)),
+                )
+              }
+              onExamDeleted={(examId) =>
+                setExams((prev) => prev.filter((e) => e.id !== examId))
+              }
               onOpenSubmissions={handleOpenSubmissions}
             />
           )}
