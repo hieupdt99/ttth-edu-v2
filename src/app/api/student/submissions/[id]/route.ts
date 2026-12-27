@@ -8,6 +8,7 @@ import {
   gradeTrueFalse,
   toFullTrueFalseOptions,
   toMcqOptions,
+  toStudentSafeTrueFalseOptions,
 } from "../../_grading";
 
 export const dynamic = "force-dynamic";
@@ -54,30 +55,39 @@ export async function GET(
     );
   }
 
-  const [{ data: exam }, { data: rawQuestions, error: qError }, { data: rawImages }] =
-    await Promise.all([
-      admin
-        .from("mock_exams")
-        .select(
-          "id, title, grade, duration_minutes, max_attempts, scoring_config, enable_proctoring",
-        )
-        .eq("id", submission.exam_id)
-        .maybeSingle(),
-      admin
-        .from("exam_questions")
-        .select(
-          "id, exam_id, order_index, part_type, max_points, topic_code, difficulty, id6_code, stem, image_url, options, correct_answer, raw_solution, solution_steps",
-        )
-        .eq("exam_id", submission.exam_id)
-        .order("order_index", { ascending: true }),
-      admin
-        .from("essay_images")
-        .select(
-          "id, submission_id, question_id, storage_path, file_size_bytes, order_index, created_at",
-        )
-        .eq("submission_id", submissionId)
-        .order("order_index", { ascending: true }),
-    ]);
+  const [
+    { data: exam },
+    { data: rawQuestions, error: qError },
+    { data: rawImages },
+    { count: usedAttemptsCount },
+  ] = await Promise.all([
+    admin
+      .from("mock_exams")
+      .select(
+        "id, title, grade, duration_minutes, status, close_at, max_attempts, scoring_config, enable_proctoring",
+      )
+      .eq("id", submission.exam_id)
+      .maybeSingle(),
+    admin
+      .from("exam_questions")
+      .select(
+        "id, exam_id, order_index, part_type, max_points, topic_code, difficulty, id6_code, stem, image_url, options, correct_answer, raw_solution, solution_steps",
+      )
+      .eq("exam_id", submission.exam_id)
+      .order("order_index", { ascending: true }),
+    admin
+      .from("essay_images")
+      .select(
+        "id, submission_id, question_id, storage_path, file_size_bytes, order_index, created_at",
+      )
+      .eq("submission_id", submissionId)
+      .order("order_index", { ascending: true }),
+    admin
+      .from("exam_submissions")
+      .select("id", { count: "exact", head: true })
+      .eq("exam_id", submission.exam_id)
+      .eq("student_id", auth.user.id),
+  ]);
 
   if (qError || !exam) {
     return NextResponse.json(
@@ -85,6 +95,19 @@ export async function GET(
       { status: 500 },
     );
   }
+
+  const nowMs = Date.now();
+  const isClosedByTime = exam.close_at
+    ? nowMs > new Date(exam.close_at).getTime()
+    : false;
+  const isExamClosed = exam.status === "closed" || isClosedByTime;
+  const usedAttempts = usedAttemptsCount ?? 0;
+  const hasExhaustedAttempts =
+    exam.max_attempts !== null && usedAttempts >= exam.max_attempts;
+  const answersRevealed = isExamClosed || hasExhaustedAttempts;
+  const answersHiddenReason = answersRevealed
+    ? null
+    : "Đáp án chi tiết và lời giải sẽ được mở sau khi bạn dùng hết số lượt làm bài hoặc sau khi đề thi đóng.";
 
   // Tạo Signed URL cho ảnh tự luận nếu chưa dọn dẹp
   const imageRows = rawImages ?? [];
@@ -138,13 +161,13 @@ export async function GET(
         stem: q.stem,
         image_url: q.image_url,
         options: toMcqOptions(q.options),
-        correct_answer: graded.normalizedCorrect,
+        correct_answer: answersRevealed ? graded.normalizedCorrect : null,
         student_answer: graded.normalizedStudent,
         earned_score: graded.score,
         is_correct: graded.isCorrect,
         is_answered: graded.normalizedStudent !== null,
-        raw_solution: q.raw_solution,
-        solution_steps: solutionSteps,
+        raw_solution: answersRevealed ? q.raw_solution : null,
+        solution_steps: answersRevealed ? solutionSteps : [],
       };
     }
 
@@ -162,7 +185,9 @@ export async function GET(
         id6_code: q.id6_code,
         stem: q.stem,
         image_url: q.image_url,
-        options: tfOptions,
+        options: answersRevealed
+          ? tfOptions
+          : toStudentSafeTrueFalseOptions(q.options),
         correct_answer: null,
         student_answer: graded.sanitizedAnswer,
         earned_score: graded.score,
@@ -170,9 +195,9 @@ export async function GET(
         is_answered: isAnswered,
         true_false_correct_count: graded.correctCount,
         true_false_total_count: graded.totalCount,
-        true_false_details: graded.items,
-        raw_solution: q.raw_solution,
-        solution_steps: solutionSteps,
+        true_false_details: answersRevealed ? graded.items : undefined,
+        raw_solution: answersRevealed ? q.raw_solution : null,
+        solution_steps: answersRevealed ? solutionSteps : [],
       };
     }
 
@@ -193,13 +218,13 @@ export async function GET(
         stem: q.stem,
         image_url: q.image_url,
         options: null,
-        correct_answer: graded.normalizedCorrect,
+        correct_answer: answersRevealed ? graded.normalizedCorrect : null,
         student_answer: graded.normalizedStudent || null,
         earned_score: graded.score,
         is_correct: graded.isCorrect,
         is_answered: Boolean(graded.normalizedStudent),
-        raw_solution: q.raw_solution,
-        solution_steps: solutionSteps,
+        raw_solution: answersRevealed ? q.raw_solution : null,
+        solution_steps: answersRevealed ? solutionSteps : [],
       };
     }
 
@@ -252,12 +277,14 @@ export async function GET(
       is_answered: qImages.length > 0,
       teacher_feedback: teacherFeedback,
       essay_images: qImages,
-      raw_solution: q.raw_solution,
-      solution_steps: solutionSteps,
+      raw_solution: answersRevealed ? q.raw_solution : null,
+      solution_steps: answersRevealed ? solutionSteps : [],
     };
   });
 
   return NextResponse.json({
+    answers_revealed: answersRevealed,
+    answers_hidden_reason: answersHiddenReason,
     submission: {
       id: submission.id,
       exam_id: submission.exam_id,

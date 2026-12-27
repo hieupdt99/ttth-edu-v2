@@ -103,22 +103,13 @@ function parseSafeHtml(html: string, respectMathDelimiters = false): HtmlNode[] 
   let lastIndex = 0;
   let match: RegExpExecArray | null;
 
-  // Precompute math spans when requested so e.g. $a<b>c$ is never parsed as <b>
+  // Precompute exact math spans when requested so e.g. $a<b>c$ or \(a<b>c\) is never parsed as <b>
   const mathRanges: Array<[number, number]> = [];
   if (respectMathDelimiters) {
-    let cursor = 0;
     const segs = tokenizeMath(html);
     for (const seg of segs) {
-      if (seg.type === "inline-math") {
-        const len = seg.value.length + 2;
-        mathRanges.push([cursor, cursor + len]);
-        cursor += len;
-      } else if (seg.type === "display-math") {
-        const len = seg.value.length + 4;
-        mathRanges.push([cursor, cursor + len]);
-        cursor += len;
-      } else {
-        cursor += seg.value.length;
+      if (seg.type === "inline-math" || seg.type === "display-math") {
+        mathRanges.push([seg.start, seg.end]);
       }
     }
   }
@@ -210,6 +201,8 @@ function isEscapedChar(str: string, index: number): boolean {
 interface MathSegment {
   type: "text" | "inline-math" | "display-math";
   value: string;
+  start: number;
+  end: number;
 }
 
 function tokenizeMath(input: string): MathSegment[] {
@@ -219,7 +212,12 @@ function tokenizeMath(input: string): MathSegment[] {
 
   const pushText = (end: number) => {
     if (end > textStart) {
-      segments.push({ type: "text", value: input.slice(textStart, end) });
+      segments.push({
+        type: "text",
+        value: input.slice(textStart, end),
+        start: textStart,
+        end,
+      });
     }
   };
 
@@ -244,6 +242,8 @@ function tokenizeMath(input: string): MathSegment[] {
         segments.push({
           type: "display-math",
           value: input.slice(i + 2, closeIdx),
+          start: i,
+          end: closeIdx + 2,
         });
         i = closeIdx + 2;
         textStart = i;
@@ -269,6 +269,8 @@ function tokenizeMath(input: string): MathSegment[] {
         segments.push({
           type: "inline-math",
           value: input.slice(i + 1, closeIdx),
+          start: i,
+          end: closeIdx + 1,
         });
         i = closeIdx + 1;
         textStart = i;
@@ -294,6 +296,8 @@ function tokenizeMath(input: string): MathSegment[] {
         segments.push({
           type: "display-math",
           value: input.slice(i + 2, closeIdx),
+          start: i,
+          end: closeIdx + 2,
         });
         i = closeIdx + 2;
         textStart = i;
@@ -319,6 +323,8 @@ function tokenizeMath(input: string): MathSegment[] {
         segments.push({
           type: "inline-math",
           value: input.slice(i + 2, closeIdx),
+          start: i,
+          end: closeIdx + 2,
         });
         i = closeIdx + 2;
         textStart = i;

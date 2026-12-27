@@ -11,6 +11,7 @@ export const runtime = "nodejs";
 export const maxDuration = 60;
 
 const MAX_IMAGES = 10;
+const MAX_TOTAL_BASE64_BYTES = 3 * 1024 * 1024;
 
 interface AiGradeDraftPayload {
   suggestedScore: number;
@@ -120,6 +121,7 @@ export async function POST(req: NextRequest) {
     : [];
 
   const imageInputs: EssayImageInput[] = [];
+  let totalBase64Bytes = 0;
   for (const item of payload.images) {
     if (!item || typeof item !== "object") {
       return NextResponse.json(
@@ -128,13 +130,33 @@ export async function POST(req: NextRequest) {
       );
     }
     const imgObj = item as Record<string, unknown>;
+    const storagePath =
+      typeof imgObj.storagePath === "string" ? imgObj.storagePath : undefined;
+    const imageBase64 =
+      typeof imgObj.imageBase64 === "string" ? imgObj.imageBase64 : undefined;
+
+    if (!storagePath?.trim() && imageBase64?.trim()) {
+      const stripped = imageBase64
+        .trim()
+        .replace(/^data:[^;]+;base64,/, "")
+        .replace(/\s+/g, "");
+      totalBase64Bytes += Math.floor((stripped.length * 3) / 4);
+      if (totalBase64Bytes > MAX_TOTAL_BASE64_BYTES) {
+        return NextResponse.json(
+          {
+            error:
+              "Tổng dung lượng ảnh base64 vượt quá giới hạn 3 MB. Vui lòng gửi storagePath thay vì base64.",
+          },
+          { status: 400 },
+        );
+      }
+    }
+
     imageInputs.push({
-      imageBase64:
-        typeof imgObj.imageBase64 === "string" ? imgObj.imageBase64 : undefined,
+      imageBase64,
       mimeType:
         typeof imgObj.mimeType === "string" ? imgObj.mimeType : undefined,
-      storagePath:
-        typeof imgObj.storagePath === "string" ? imgObj.storagePath : undefined,
+      storagePath,
     });
   }
 

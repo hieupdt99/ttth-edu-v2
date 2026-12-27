@@ -19,6 +19,7 @@ export async function GET() {
   ]);
 
   const gradedSet = new Set((gradedSubs ?? []).map((s) => s.id));
+  const gradedSubsWithImages = new Set<string>();
   let usedBytes = 0;
   let gradedBytes = 0;
   let gradedImageCount = 0;
@@ -27,6 +28,7 @@ export async function GET() {
     const size = img.file_size_bytes ?? 0;
     usedBytes += size;
     if (gradedSet.has(img.submission_id)) {
+      gradedSubsWithImages.add(img.submission_id);
       gradedBytes += size;
       gradedImageCount += 1;
     }
@@ -38,7 +40,7 @@ export async function GET() {
     imageCount: (images ?? []).length,
     gradedImageCount,
     gradedBytes,
-    gradedSubmissionsWithImagesCount: gradedSet.size,
+    gradedSubmissionsWithImagesCount: gradedSubsWithImages.size,
   });
 }
 
@@ -108,6 +110,15 @@ export async function POST(request: Request) {
   }
 
   const rows = images ?? [];
+  if (rows.length === 0) {
+    return NextResponse.json({
+      deletedImages: 0,
+      freedBytes: 0,
+      cleanedSubmissions: 0,
+    });
+  }
+
+  const cleanedSubIds = Array.from(new Set(rows.map((r) => r.submission_id)));
   const paths = rows.map((r) => r.storage_path).filter(Boolean);
   let freedBytes = 0;
   for (const r of rows) {
@@ -145,8 +156,8 @@ export async function POST(request: Request) {
   }
 
   // Mark cleaned submissions while preserving 100% of scores, grades, and feedback
-  for (let i = 0; i < targetSubIds.length; i += 200) {
-    const chunk = targetSubIds.slice(i, i + 200);
+  for (let i = 0; i < cleanedSubIds.length; i += 200) {
+    const chunk = cleanedSubIds.slice(i, i + 200);
     const { error: markError } = await admin
       .from("exam_submissions")
       .update({ essay_images_cleaned: true })
@@ -162,6 +173,6 @@ export async function POST(request: Request) {
   return NextResponse.json({
     deletedImages: rows.length,
     freedBytes,
-    cleanedSubmissions: targetSubIds.length,
+    cleanedSubmissions: cleanedSubIds.length,
   });
 }

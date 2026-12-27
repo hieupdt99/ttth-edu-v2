@@ -53,6 +53,7 @@ export async function updateSession(request: NextRequest) {
 
   const isTeacherRoute = pathname === "/teacher" || pathname.startsWith("/teacher/");
   const isStudentRoute = pathname === "/student" || pathname.startsWith("/student/");
+  const isApiRoute = pathname.startsWith("/api/");
   const isLoginRoute = pathname === "/login";
   const isRootRoute = pathname === "/";
 
@@ -76,6 +77,19 @@ export async function updateSession(request: NextRequest) {
 
   if (!profile || profile.is_locked) {
     await supabase.auth.signOut();
+    if (isApiRoute) {
+      return copyResponseState(
+        supabaseResponse,
+        NextResponse.json(
+          {
+            error: profile?.is_locked
+              ? "Tài khoản đã bị khóa."
+              : "Tài khoản chưa được cấp hồ sơ trên hệ thống.",
+          },
+          { status: 403 },
+        ),
+      );
+    }
     if (!isLoginRoute) {
       const url = request.nextUrl.clone();
       url.pathname = "/login";

@@ -13,6 +13,7 @@ import {
 export const dynamic = "force-dynamic";
 
 const CLOSE_GRACE_MS = 60_000;
+const DURATION_GRACE_MS = 90_000;
 const MAX_FOCUS_LOGS = 200;
 const MAX_ESSAY_IMAGES = 100;
 
@@ -27,6 +28,7 @@ interface SubmitPayload {
   answers?: Record<string, unknown>;
   essayImages?: IncomingEssayImage[];
   startedAt?: string;
+  idempotencyKey?: string;
   tabSwitchCount?: number;
   totalAwaySeconds?: number;
   focusLogs?: unknown[];
@@ -85,6 +87,34 @@ export async function POST(
 
   const admin = createAdminClient();
 
+  const rawIdempotencyKey =
+    typeof body.idempotencyKey === "string" ? body.idempotencyKey.trim() : "";
+  const idempotencyKey =
+    rawIdempotencyKey.length >= 8 && rawIdempotencyKey.length <= 128
+      ? rawIdempotencyKey
+      : null;
+
+  // Idempotent retry check BEFORE window/max_attempts checks so network retries return the saved submission
+  if (idempotencyKey) {
+    const { data: existingByKey } = await admin
+      .from("exam_submissions")
+      .select("id, status, auto_score, total_score")
+      .eq("exam_id", examId)
+      .eq("student_id", auth.user.id)
+      .eq("client_submission_key", idempotencyKey)
+      .maybeSingle();
+
+    if (existingByKey) {
+      return NextResponse.json({
+        submissionId: existingByKey.id,
+        status: existingByKey.status,
+        autoScore: Number(existingByKey.auto_score),
+        totalScore: Number(existingByKey.total_score),
+        deduplicated: true,
+      });
+    }
+  }
+
   const { data: exam, error: examError } = await admin
     .from("mock_exams")
     .select(
@@ -132,23 +162,68 @@ export async function POST(
     );
   }
 
-  const { count: usedAttemptsCount, error: countError } = await admin
+  const { data: existingSubs, error: subsError } = await admin
     .from("exam_submissions")
-    .select("id", { count: "exact", head: true })
+    .select("attempt_number")
     .eq("exam_id", examId)
     .eq("student_id", auth.user.id);
 
-  if (countError) {
+  if (subsError) {
     return NextResponse.json(
       { error: "Không thể kiểm tra số lượt làm bài." },
       { status: 500 },
     );
   }
 
-  const usedAttempts = usedAttemptsCount ?? 0;
+  const usedAttempts = existingSubs?.length ?? 0;
   if (exam.max_attempts !== null && usedAttempts >= exam.max_attempts) {
     return NextResponse.json(
       { error: "Bạn đã sử dụng hết số lượt làm bài cho phép." },
+      { status: 403 },
+    );
+  }
+
+  const maxAttemptNumber = (existingSubs ?? []).reduce(
+    (max, row) => Math.max(max, row.attempt_number),
+    0,
+  );
+  const nextAttemptNumber = maxAttemptNumber + 1;
+
+  // Lấy mốc bắt đầu authoritative từ server (chống sửa startedAt ở client)
+  const { data: attemptSession, error: sessionError } = await admin
+    .from("exam_attempt_sessions")
+    .select("id, started_at, submitted_at")
+    .eq("exam_id", examId)
+    .eq("student_id", auth.user.id)
+    .eq("attempt_number", nextAttemptNumber)
+    .is("submitted_at", null)
+    .maybeSingle();
+
+  if (sessionError) {
+    return NextResponse.json(
+      { error: "Không thể xác thực phiên làm bài." },
+      { status: 500 },
+    );
+  }
+
+  if (!attemptSession) {
+    return NextResponse.json(
+      {
+        error:
+          "Phiên làm bài chưa được khởi tạo hợp lệ. Vui lòng tải lại đề thi.",
+      },
+      { status: 400 },
+    );
+  }
+
+  const authoritativeStartedAt = new Date(attemptSession.started_at);
+  const durationDeadlineMs =
+    authoritativeStartedAt.getTime() +
+    exam.duration_minutes * 60_000 +
+    DURATION_GRACE_MS;
+  if (now.getTime() > durationDeadlineMs) {
+    return NextResponse.json(
+      { error: "Đã quá thời gian làm bài cho phép của đề thi này." },
       { status: 403 },
     );
   }
@@ -281,16 +356,7 @@ export async function POST(
     });
   }
 
-  let startedAtIso = now.toISOString();
-  if (
-    typeof body.startedAt === "string" &&
-    !Number.isNaN(Date.parse(body.startedAt))
-  ) {
-    const parsedStarted = new Date(body.startedAt);
-    if (parsedStarted.getTime() <= now.getTime()) {
-      startedAtIso = parsedStarted.toISOString();
-    }
-  }
+  const startedAtIso = authoritativeStartedAt.toISOString();
 
   const focusLogs = exam.enable_proctoring
     ? sanitizeFocusLogs(body.focusLogs)
@@ -323,7 +389,6 @@ export async function POST(
 
   const status = hasEssay ? "pending_essay" : "graded";
   const gradedAt = hasEssay ? null : now.toISOString();
-  const nextAttemptNumber = usedAttempts + 1;
 
   const { data: submission, error: insertError } = await admin
     .from("exam_submissions")
@@ -331,6 +396,7 @@ export async function POST(
       exam_id: examId,
       student_id: auth.user.id,
       attempt_number: nextAttemptNumber,
+      client_submission_key: idempotencyKey,
       status,
       answers: sanitizedAnswers,
       auto_score: autoScore,
@@ -350,6 +416,25 @@ export async function POST(
 
   if (insertError || !submission) {
     if (insertError?.code === "23505") {
+      if (idempotencyKey) {
+        const { data: existingByKey } = await admin
+          .from("exam_submissions")
+          .select("id, status, auto_score, total_score")
+          .eq("exam_id", examId)
+          .eq("student_id", auth.user.id)
+          .eq("client_submission_key", idempotencyKey)
+          .maybeSingle();
+
+        if (existingByKey) {
+          return NextResponse.json({
+            submissionId: existingByKey.id,
+            status: existingByKey.status,
+            autoScore: Number(existingByKey.auto_score),
+            totalScore: Number(existingByKey.total_score),
+            deduplicated: true,
+          });
+        }
+      }
       return NextResponse.json(
         {
           error:
@@ -363,6 +448,12 @@ export async function POST(
       { status: 500 },
     );
   }
+
+  // Đánh dấu phiên làm bài đã nộp
+  await admin
+    .from("exam_attempt_sessions")
+    .update({ submitted_at: now.toISOString() })
+    .eq("id", attemptSession.id);
 
   if (validatedImages.length > 0) {
     const { error: imagesError } = await admin.from("essay_images").insert(

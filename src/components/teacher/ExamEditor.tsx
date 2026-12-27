@@ -718,10 +718,17 @@ function QuestionCard({
   );
 }
 
+const AI_CLIENT_CHUNK_SIZE = 6;
+
 export function ExamEditor({ examId }: ExamEditorProps) {
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [batchAiBusy, setBatchAiBusy] = useState(false);
+  const [batchAiProgress, setBatchAiProgress] = useState<{
+    label: string;
+    completed: number;
+    total: number;
+  } | null>(null);
   const [busyQuestionAi, setBusyQuestionAi] = useState<string | null>(null);
   const [uploadingQuestionId, setUploadingQuestionId] = useState<string | null>(
     null,
@@ -982,54 +989,78 @@ export function ExamEditor({ examId }: ExamEditorProps) {
     setBatchAiBusy(true);
     setError(null);
     setNotice(null);
+    const total = questions.length;
+    setBatchAiProgress({
+      label: "AI đang phân loại 79 bài KNTT",
+      completed: 0,
+      total,
+    });
+    let updatedCount = 0;
     try {
-      const res = await fetch("/api/ai/classify", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          questions: questions.map((q) => ({
-            id: q.localId,
-            stem: q.stem,
-            options: q.options,
-            rawSolution: q.raw_solution,
-            partType: q.part_type,
-          })),
-        }),
-      });
-      const data = (await res.json()) as {
-        results?: Array<{
-          id: string;
-          topic_code: string | null;
-          difficulty: DifficultyLevel | null;
-          id6_code: string | null;
-          valid: boolean;
-        }>;
-        error?: string;
-      };
-      if (!res.ok) {
-        setError(data.error || "Lỗi AI phân loại hàng loạt.");
-        return;
-      }
-      const map = new Map((data.results ?? []).map((r) => [r.id, r]));
-      let updatedCount = 0;
-      setQuestions((prev) =>
-        prev.map((q) => {
+      for (let i = 0; i < questions.length; i += AI_CLIENT_CHUNK_SIZE) {
+        const chunk = questions.slice(i, i + AI_CLIENT_CHUNK_SIZE);
+        const res = await fetch("/api/ai/classify", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            questions: chunk.map((q) => ({
+              id: q.localId,
+              stem: q.stem,
+              options: q.options,
+              rawSolution: q.raw_solution,
+              partType: q.part_type,
+            })),
+          }),
+        });
+        const data = (await res.json()) as {
+          results?: Array<{
+            id: string;
+            topic_code: string | null;
+            difficulty: DifficultyLevel | null;
+            id6_code: string | null;
+            valid: boolean;
+          }>;
+          error?: string;
+        };
+        if (!res.ok) {
+          setError(
+            `${data.error || "Lỗi AI phân loại hàng loạt."} (đã xử lý ${Math.min(i, total)}/${total} câu)`,
+          );
+          return;
+        }
+        const map = new Map((data.results ?? []).map((r) => [r.id, r]));
+        for (const q of chunk) {
           const r = map.get(q.localId);
           if (r?.valid && r.id6_code) {
             updatedCount += 1;
-            return {
-              ...q,
-              topic_code: r.topic_code,
-              difficulty: r.difficulty,
-              id6_code: r.id6_code,
-            };
           }
-          return q;
-        }),
-      );
-      setNotice(`AI đã phân loại hợp lệ ${updatedCount}/${questions.length} câu.`);
+        }
+        setQuestions((prev) =>
+          prev.map((q) => {
+            const r = map.get(q.localId);
+            if (r?.valid && r.id6_code) {
+              return {
+                ...q,
+                topic_code: r.topic_code,
+                difficulty: r.difficulty,
+                id6_code: r.id6_code,
+              };
+            }
+            return q;
+          }),
+        );
+        setBatchAiProgress({
+          label: "AI đang phân loại 79 bài KNTT",
+          completed: Math.min(i + chunk.length, total),
+          total,
+        });
+      }
+      setNotice(`AI đã phân loại hợp lệ ${updatedCount}/${total} câu.`);
+    } catch {
+      setError("Lỗi mạng khi AI phân loại hàng loạt.");
     } finally {
       setBatchAiBusy(false);
+      setBatchAiProgress(null);
     }
   }
 
@@ -1078,41 +1109,66 @@ export function ExamEditor({ examId }: ExamEditorProps) {
     if (withSol.length === 0) return;
     setBatchAiBusy(true);
     setError(null);
+    setNotice(null);
+    const total = withSol.length;
+    setBatchAiProgress({
+      label: "AI đang tách bước lời giải",
+      completed: 0,
+      total,
+    });
+    let count = 0;
     try {
-      const res = await fetch("/api/ai/split-steps", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          questions: withSol.map((q) => ({
-            id: q.localId,
-            stem: q.stem,
-            rawSolution: q.raw_solution ?? "",
-          })),
-        }),
-      });
-      const data = (await res.json()) as {
-        results?: Array<{ id: string; steps: string[] }>;
-        error?: string;
-      };
-      if (!res.ok) {
-        setError(data.error || "Lỗi AI tách bước hàng loạt.");
-        return;
-      }
-      const map = new Map((data.results ?? []).map((r) => [r.id, r.steps]));
-      let count = 0;
-      setQuestions((prev) =>
-        prev.map((q) => {
+      for (let i = 0; i < withSol.length; i += AI_CLIENT_CHUNK_SIZE) {
+        const chunk = withSol.slice(i, i + AI_CLIENT_CHUNK_SIZE);
+        const res = await fetch("/api/ai/split-steps", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            questions: chunk.map((q) => ({
+              id: q.localId,
+              stem: q.stem,
+              rawSolution: q.raw_solution ?? "",
+            })),
+          }),
+        });
+        const data = (await res.json()) as {
+          results?: Array<{ id: string; steps: string[] }>;
+          error?: string;
+        };
+        if (!res.ok) {
+          setError(
+            `${data.error || "Lỗi AI tách bước hàng loạt."} (đã xử lý ${Math.min(i, total)}/${total} câu)`,
+          );
+          return;
+        }
+        const map = new Map((data.results ?? []).map((r) => [r.id, r.steps]));
+        for (const q of chunk) {
           const steps = map.get(q.localId);
           if (steps && steps.length > 0) {
             count += 1;
-            return { ...q, solution_steps: steps };
           }
-          return q;
-        }),
-      );
-      setNotice(`AI đã tách bước cho ${count}/${withSol.length} câu có lời giải.`);
+        }
+        setQuestions((prev) =>
+          prev.map((q) => {
+            const steps = map.get(q.localId);
+            if (steps && steps.length > 0) {
+              return { ...q, solution_steps: steps };
+            }
+            return q;
+          }),
+        );
+        setBatchAiProgress({
+          label: "AI đang tách bước lời giải",
+          completed: Math.min(i + chunk.length, total),
+          total,
+        });
+      }
+      setNotice(`AI đã tách bước cho ${count}/${total} câu có lời giải.`);
+    } catch {
+      setError("Lỗi mạng khi AI tách bước hàng loạt.");
     } finally {
       setBatchAiBusy(false);
+      setBatchAiProgress(null);
     }
   }
 
@@ -1315,7 +1371,8 @@ export function ExamEditor({ examId }: ExamEditorProps) {
         </div>
 
         {/* Batch AI & Summary Row */}
-        <div className="flex flex-wrap items-center justify-between gap-3 border-t border-border pt-3">
+        <div className="space-y-2.5 border-t border-border pt-3">
+          <div className="flex flex-wrap items-center justify-between gap-3">
           <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
             <span className="rounded-full bg-muted px-2.5 py-0.5 font-mono font-semibold tabular-nums text-foreground">
               {questions.length} câu
@@ -1349,6 +1406,33 @@ export function ExamEditor({ examId }: ExamEditorProps) {
               <span>AI tách bước cả đề</span>
             </button>
           </div>
+          </div>
+
+          {batchAiProgress && (
+            <div className="space-y-1">
+              <div className="flex items-center justify-between text-xs text-muted-foreground">
+                <span>{batchAiProgress.label}...</span>
+                <span className="font-mono font-semibold tabular-nums text-secondary">
+                  {batchAiProgress.completed}/{batchAiProgress.total} câu
+                </span>
+              </div>
+              <div className="h-1.5 w-full overflow-hidden rounded-full bg-muted">
+                <div
+                  className="h-full rounded-full bg-secondary transition-all duration-300"
+                  style={{
+                    width: `${
+                      batchAiProgress.total > 0
+                        ? Math.round(
+                            (batchAiProgress.completed / batchAiProgress.total) *
+                              100,
+                          )
+                        : 0
+                    }%`,
+                  }}
+                />
+              </div>
+            </div>
+          )}
         </div>
       </section>
 

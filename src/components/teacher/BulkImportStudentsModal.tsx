@@ -1,7 +1,6 @@
 "use client";
 
 import { useMemo, useRef, useState } from "react";
-import * as XLSX from "xlsx";
 import {
   AlertCircle,
   CheckCircle2,
@@ -231,7 +230,8 @@ export function BulkImportStudentsModal({
 
   if (!open) return null;
 
-  function handleDownloadTemplate() {
+  async function handleDownloadTemplate() {
+    const XLSX = await import("xlsx");
     const sampleClass = classes[0]?.name ?? "Toán 12N";
     const wb = XLSX.utils.book_new();
     const ws = XLSX.utils.aoa_to_sheet([
@@ -250,6 +250,7 @@ export function BulkImportStudentsModal({
     setError(null);
     setImportResult(null);
     try {
+      const XLSX = await import("xlsx");
       const buffer = await file.arrayBuffer();
       const wb = XLSX.read(buffer, { type: "array" });
       const firstSheet = wb.Sheets[wb.SheetNames[0]];
@@ -316,8 +317,9 @@ export function BulkImportStudentsModal({
     }
   }
 
-  function handleExportCreatedAccounts() {
+  async function handleExportCreatedAccounts() {
     if (!importResult || importResult.created.length === 0) return;
+    const XLSX = await import("xlsx");
     const wb = XLSX.utils.book_new();
     const ws = XLSX.utils.aoa_to_sheet([
       ["STT", "Họ tên", "Tài khoản", "Mật khẩu", "Lớp", "Khối"],

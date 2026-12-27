@@ -140,11 +140,57 @@ export type Database = {
           },
         ];
       };
+      exam_attempt_sessions: {
+        Row: {
+          attempt_number: number;
+          created_at: string;
+          exam_id: string;
+          id: string;
+          started_at: string;
+          student_id: string;
+          submitted_at: string | null;
+        };
+        Insert: {
+          attempt_number: number;
+          created_at?: string;
+          exam_id: string;
+          id?: string;
+          started_at?: string;
+          student_id: string;
+          submitted_at?: string | null;
+        };
+        Update: {
+          attempt_number?: number;
+          created_at?: string;
+          exam_id?: string;
+          id?: string;
+          started_at?: string;
+          student_id?: string;
+          submitted_at?: string | null;
+        };
+        Relationships: [
+          {
+            foreignKeyName: "exam_attempt_sessions_exam_id_fkey";
+            columns: ["exam_id"];
+            isOneToOne: false;
+            referencedRelation: "mock_exams";
+            referencedColumns: ["id"];
+          },
+          {
+            foreignKeyName: "exam_attempt_sessions_student_id_fkey";
+            columns: ["student_id"];
+            isOneToOne: false;
+            referencedRelation: "profiles";
+            referencedColumns: ["id"];
+          },
+        ];
+      };
       exam_submissions: {
         Row: {
           answers: NonNullable<Json>;
           attempt_number: number;
           auto_score: number;
+          client_submission_key: string | null;
           essay_grades: NonNullable<Json>;
           essay_images_cleaned: boolean;
           essay_score: number;
@@ -164,6 +210,7 @@ export type Database = {
           answers?: NonNullable<Json>;
           attempt_number?: number;
           auto_score?: number;
+          client_submission_key?: string | null;
           essay_grades?: NonNullable<Json>;
           essay_images_cleaned?: boolean;
           essay_score?: number;
@@ -183,6 +230,7 @@ export type Database = {
           answers?: NonNullable<Json>;
           attempt_number?: number;
           auto_score?: number;
+          client_submission_key?: string | null;
           essay_grades?: NonNullable<Json>;
           essay_images_cleaned?: boolean;
           essay_score?: number;

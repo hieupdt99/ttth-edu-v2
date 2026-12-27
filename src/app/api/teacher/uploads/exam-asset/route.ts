@@ -10,7 +10,7 @@ const ALLOWED_TYPES: Record<string, string> = {
   "image/gif": "gif",
 };
 
-const MAX_BYTES = 5 * 1024 * 1024;
+const MAX_BYTES = 4 * 1024 * 1024;
 
 export async function POST(request: Request) {
   const auth = await requireTeacher();
@@ -44,7 +44,7 @@ export async function POST(request: Request) {
 
   if (file.size <= 0 || file.size > MAX_BYTES) {
     return NextResponse.json(
-      { error: "Dung lượng ảnh phải nhỏ hơn 5 MB." },
+      { error: "Dung lượng ảnh phải nhỏ hơn 4 MB." },
       { status: 400 },
     );
   }

@@ -1,7 +1,6 @@
 "use client";
 
 import { useCallback, useEffect, useMemo, useState } from "react";
-import * as XLSX from "xlsx";
 import {
   Download,
   Edit3,
@@ -336,7 +335,8 @@ export function StudentsManager() {
     }
   }
 
-  function handleExportDirectory() {
+  async function handleExportDirectory() {
+    const XLSX = await import("xlsx");
     const wb = XLSX.utils.book_new();
     const ws = XLSX.utils.aoa_to_sheet([
       ["STT", "Họ và tên", "Tài khoản", "Lớp", "Khối", "Trạng thái", "Ngày tạo"],

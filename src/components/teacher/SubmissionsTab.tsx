@@ -1,7 +1,6 @@
 "use client";
 
 import { useCallback, useEffect, useState } from "react";
-import * as XLSX from "xlsx";
 import {
   AlertTriangle,
   ClipboardCheck,
@@ -78,8 +77,9 @@ export function SubmissionsTab({
     void loadData();
   }, [loadData, refreshToken]);
 
-  function handleExportExcel() {
+  async function handleExportExcel() {
     if (submissions.length === 0) return;
+    const XLSX = await import("xlsx");
     const wb = XLSX.utils.book_new();
     const ws = XLSX.utils.aoa_to_sheet([
       [

@@ -3,6 +3,7 @@ import type {
   GradeLevel,
   McqOptions,
   StudentSafeQuestion,
+  StudentSafeTrueFalseOption,
   TrueFalseOption,
 } from "@/types/database";
 
@@ -12,9 +13,20 @@ export type StudentAnswerValue =
 
 export type StudentAnswersMap = Record<string, StudentAnswerValue>;
 
+export interface DraftEssayImageMeta {
+  localId: string;
+  questionId: string;
+  storagePath: string;
+  fileSizeBytes: number;
+  orderIndex: number;
+}
+
 export interface ExamDraftPayload {
+  attemptNumber?: number;
+  idempotencyKey?: string;
   startedAt: string;
   answers: StudentAnswersMap;
+  essayImages?: Record<string, DraftEssayImageMeta[]>;
   tabSwitchCount: number;
   totalAwaySeconds: number;
   focusLogs: FocusLogItem[];
@@ -47,6 +59,8 @@ export interface ExamLoadResponse {
   exam: StudentExamMeta;
   questions: StudentSafeQuestion[];
   usedAttempts: number;
+  attemptNumber: number;
+  attemptStartedAt: string;
   student: StudentInfo;
   serverNow: string;
 }
@@ -56,7 +70,7 @@ export interface UploadedEssayImage {
   questionId: string;
   storagePath: string | null;
   fileSizeBytes: number;
-  previewUrl: string;
+  previewUrl: string | null;
   blob: Blob | null;
   status: "compressing" | "uploading" | "uploaded" | "error";
   errorMessage?: string;
@@ -87,7 +101,7 @@ export interface SubmissionDetailQuestion {
   id6_code: string | null;
   stem: string;
   image_url: string | null;
-  options: McqOptions | TrueFalseOption[] | null;
+  options: McqOptions | TrueFalseOption[] | StudentSafeTrueFalseOption[] | null;
   correct_answer: string | null;
   student_answer: StudentAnswerValue | null;
   earned_score: number | null;
@@ -103,6 +117,8 @@ export interface SubmissionDetailQuestion {
 }
 
 export interface SubmissionDetailResponse {
+  answers_revealed?: boolean;
+  answers_hidden_reason?: string | null;
   submission: {
     id: string;
     exam_id: string;

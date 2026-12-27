@@ -67,25 +67,85 @@ export async function GET(
     );
   }
 
-  const { count: usedAttemptsCount, error: countError } = await admin
+  const { data: existingSubs, error: subsError } = await admin
     .from("exam_submissions")
-    .select("id", { count: "exact", head: true })
+    .select("attempt_number")
     .eq("exam_id", examId)
     .eq("student_id", auth.user.id);
 
-  if (countError) {
+  if (subsError) {
     return NextResponse.json(
       { error: "Không thể kiểm tra số lượt làm bài." },
       { status: 500 },
     );
   }
 
-  const usedAttempts = usedAttemptsCount ?? 0;
+  const usedAttempts = existingSubs?.length ?? 0;
   if (exam.max_attempts !== null && usedAttempts >= exam.max_attempts) {
     return NextResponse.json(
       { error: "Bạn đã sử dụng hết số lượt làm bài cho phép." },
       { status: 403 },
     );
+  }
+
+  const maxAttemptNumber = (existingSubs ?? []).reduce(
+    (max, row) => Math.max(max, row.attempt_number),
+    0,
+  );
+  const nextAttemptNumber = maxAttemptNumber + 1;
+
+  // Khởi tạo hoặc lấy lại mốc bắt đầu authoritative phía server cho lượt thi này
+  let attemptStartedAt = now.toISOString();
+  const { data: existingSession, error: sessionFetchError } = await admin
+    .from("exam_attempt_sessions")
+    .select("id, started_at, submitted_at")
+    .eq("exam_id", examId)
+    .eq("student_id", auth.user.id)
+    .eq("attempt_number", nextAttemptNumber)
+    .maybeSingle();
+
+  if (sessionFetchError) {
+    return NextResponse.json(
+      { error: "Không thể khởi tạo phiên làm bài." },
+      { status: 500 },
+    );
+  }
+
+  if (existingSession && existingSession.submitted_at === null) {
+    attemptStartedAt = existingSession.started_at;
+  } else if (!existingSession) {
+    const { data: insertedSession, error: insertSessionError } = await admin
+      .from("exam_attempt_sessions")
+      .insert({
+        exam_id: examId,
+        student_id: auth.user.id,
+        attempt_number: nextAttemptNumber,
+        started_at: now.toISOString(),
+      })
+      .select("started_at")
+      .single();
+
+    if (insertSessionError) {
+      if (insertSessionError.code === "23505") {
+        const { data: raceSession } = await admin
+          .from("exam_attempt_sessions")
+          .select("started_at")
+          .eq("exam_id", examId)
+          .eq("student_id", auth.user.id)
+          .eq("attempt_number", nextAttemptNumber)
+          .maybeSingle();
+        if (raceSession?.started_at) {
+          attemptStartedAt = raceSession.started_at;
+        }
+      } else {
+        return NextResponse.json(
+          { error: "Không thể khởi tạo phiên làm bài." },
+          { status: 500 },
+        );
+      }
+    } else if (insertedSession?.started_at) {
+      attemptStartedAt = insertedSession.started_at;
+    }
   }
 
   // CHỈ SELECT ĐÚNG CÁC CỘT AN TOÀN — tuyệt đối không select correct_answer,
@@ -135,6 +195,8 @@ export async function GET(
     exam,
     questions: safeQuestions,
     usedAttempts,
+    attemptNumber: nextAttemptNumber,
+    attemptStartedAt,
     student: {
       id: auth.user.id,
       fullName: auth.profile.full_name,

@@ -1,7 +1,6 @@
 "use client";
 
 import { useEffect, useState } from "react";
-import * as XLSX from "xlsx";
 import {
   AlertTriangle,
   BarChart3,
@@ -53,8 +52,9 @@ export function ExamStatsModal({ examId, onClose }: ExamStatsModalProps) {
 
   if (!examId) return null;
 
-  function handleExportExcel() {
+  async function handleExportExcel() {
     if (!data) return;
+    const XLSX = await import("xlsx");
     const wb = XLSX.utils.book_new();
 
     const scoresSheet = XLSX.utils.aoa_to_sheet([

@@ -44,6 +44,7 @@ export function UploadAndDraftsTab({
 
   const [saving, setSaving] = useState(false);
   const [progressText, setProgressText] = useState("");
+  const [progressRatio, setProgressRatio] = useState<number | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [busyExamId, setBusyExamId] = useState<string | null>(null);
@@ -98,85 +99,111 @@ export function UploadAndDraftsTab({
         id6Code: q.id6Code,
       }));
 
-      // Optional AI classification
-      if (autoClassifyAi) {
-        setProgressText("Đang phân loại 79 bài KNTT bằng AI...");
-        const aiRes = await fetch("/api/ai/classify", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            questions: working.map((q) => ({
-              id: q.tempId,
-              stem: q.stem,
-              options: q.options,
-              rawSolution: q.rawSolution,
-              partType: q.partType,
-            })),
-          }),
-        });
-        if (aiRes.ok) {
-          const aiData = (await aiRes.json()) as {
-            results?: Array<{
-              id: string;
-              topic_code: string | null;
-              difficulty: "B" | "H" | "V" | null;
-              id6_code: string | null;
-              valid: boolean;
-            }>;
-          };
-          const map = new Map(
-            (aiData.results ?? []).map((r) => [r.id, r]),
-          );
-          for (const item of working) {
-            const matched = map.get(item.tempId);
-            if (matched?.valid && matched.id6_code) {
-              item.topicCode = matched.topic_code;
-              item.difficulty = matched.difficulty;
-              item.id6Code = matched.id6_code;
-            }
-          }
-        } else {
-          const errBody = (await aiRes.json().catch(() => ({}))) as { error?: string };
-          setNotice(
-            `Cảnh báo AI phân loại: ${errBody.error || "bỏ qua tự động gắn mã, bạn có thể phân loại lại trong trình biên tập."}`,
-          );
-        }
-      }
+      const AI_CLIENT_CHUNK_SIZE = 6;
 
-      // Optional AI step splitting
-      if (autoSplitStepsAi) {
-        const withSolutions = working.filter((q) => q.rawSolution?.trim());
-        if (withSolutions.length > 0) {
-          setProgressText("Đang tách bước lời giải bằng AI...");
-          const splitRes = await fetch("/api/ai/split-steps", {
+      // Optional AI classification (chunked 6 questions/request to prevent Vercel 504)
+      if (autoClassifyAi) {
+        const total = working.length;
+        setProgressText(`Đang phân loại 79 bài KNTT bằng AI (0/${total} câu)...`);
+        setProgressRatio(0);
+        for (let i = 0; i < working.length; i += AI_CLIENT_CHUNK_SIZE) {
+          const chunk = working.slice(i, i + AI_CLIENT_CHUNK_SIZE);
+          const aiRes = await fetch("/api/ai/classify", {
             method: "POST",
             headers: { "Content-Type": "application/json" },
             body: JSON.stringify({
-              questions: withSolutions.map((q) => ({
+              questions: chunk.map((q) => ({
                 id: q.tempId,
                 stem: q.stem,
-                rawSolution: q.rawSolution ?? "",
+                options: q.options,
+                rawSolution: q.rawSolution,
+                partType: q.partType,
               })),
             }),
           });
-          if (splitRes.ok) {
-            const splitData = (await splitRes.json()) as {
-              results?: Array<{ id: string; steps: string[] }>;
+          if (aiRes.ok) {
+            const aiData = (await aiRes.json()) as {
+              results?: Array<{
+                id: string;
+                topic_code: string | null;
+                difficulty: "B" | "H" | "V" | null;
+                id6_code: string | null;
+                valid: boolean;
+              }>;
             };
-            const map = new Map(
-              (splitData.results ?? []).map((r) => [r.id, r.steps]),
-            );
-            for (const item of working) {
-              const steps = map.get(item.tempId);
-              if (steps && steps.length > 0) {
-                item.solutionSteps = steps;
+            const map = new Map((aiData.results ?? []).map((r) => [r.id, r]));
+            for (const item of chunk) {
+              const matched = map.get(item.tempId);
+              if (matched?.valid && matched.id6_code) {
+                item.topicCode = matched.topic_code;
+                item.difficulty = matched.difficulty;
+                item.id6Code = matched.id6_code;
               }
             }
+          } else {
+            const errBody = (await aiRes.json().catch(() => ({}))) as {
+              error?: string;
+            };
+            setNotice(
+              `Cảnh báo AI phân loại (${i}/${total}): ${errBody.error || "bỏ qua tự động gắn mã, bạn có thể phân loại lại trong trình biên tập."}`,
+            );
+            break;
+          }
+          const done = Math.min(i + chunk.length, total);
+          setProgressText(
+            `Đang phân loại 79 bài KNTT bằng AI (${done}/${total} câu)...`,
+          );
+          setProgressRatio(Math.round((done / total) * 100));
+        }
+      }
+
+      // Optional AI step splitting (chunked 6 questions/request to prevent Vercel 504)
+      if (autoSplitStepsAi) {
+        const withSolutions = working.filter((q) => q.rawSolution?.trim());
+        if (withSolutions.length > 0) {
+          const total = withSolutions.length;
+          setProgressText(`Đang tách bước lời giải bằng AI (0/${total} câu)...`);
+          setProgressRatio(0);
+          for (let i = 0; i < withSolutions.length; i += AI_CLIENT_CHUNK_SIZE) {
+            const chunk = withSolutions.slice(i, i + AI_CLIENT_CHUNK_SIZE);
+            const splitRes = await fetch("/api/ai/split-steps", {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({
+                questions: chunk.map((q) => ({
+                  id: q.tempId,
+                  stem: q.stem,
+                  rawSolution: q.rawSolution ?? "",
+                })),
+              }),
+            });
+            if (splitRes.ok) {
+              const splitData = (await splitRes.json()) as {
+                results?: Array<{ id: string; steps: string[] }>;
+              };
+              const map = new Map(
+                (splitData.results ?? []).map((r) => [r.id, r.steps]),
+              );
+              for (const item of chunk) {
+                const steps = map.get(item.tempId);
+                if (steps && steps.length > 0) {
+                  item.solutionSteps = steps;
+                }
+              }
+            } else {
+              break;
+            }
+            const done = Math.min(i + chunk.length, total);
+            setProgressText(
+              `Đang tách bước lời giải bằng AI (${done}/${total} câu)...`,
+            );
+            setProgressRatio(Math.round((done / total) * 100));
           }
         }
       }
 
       setProgressText("Đang lưu đề nháp...");
+      setProgressRatio(100);
       const res = await fetch("/api/teacher/exams", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -212,6 +239,7 @@ export function UploadAndDraftsTab({
     } finally {
       setSaving(false);
       setProgressText("");
+      setProgressRatio(null);
     }
   }
 
@@ -449,6 +477,25 @@ export function UploadAndDraftsTab({
                 <span>Tách bước lời giải bằng AI</span>
               </label>
             </div>
+
+            {saving && progressText && (
+              <div className="space-y-1.5 rounded-lg border border-secondary/30 bg-sky-50/70 px-4 py-3">
+                <div className="flex items-center justify-between gap-2 text-xs text-primary">
+                  <span className="font-medium">{progressText}</span>
+                  {progressRatio !== null && (
+                    <span className="font-mono font-semibold tabular-nums text-secondary">
+                      {progressRatio}%
+                    </span>
+                  )}
+                </div>
+                <div className="h-1.5 w-full overflow-hidden rounded-full bg-white">
+                  <div
+                    className="h-full rounded-full bg-secondary transition-all duration-300"
+                    style={{ width: `${progressRatio ?? 15}%` }}
+                  />
+                </div>
+              </div>
+            )}
 
             <div className="flex flex-wrap items-center justify-end gap-3">
               <button

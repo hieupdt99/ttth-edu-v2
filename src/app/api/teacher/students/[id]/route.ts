@@ -94,7 +94,7 @@ export async function PATCH(request: Request, context: RouteContext) {
       const { data: conflict } = await admin
         .from("profiles")
         .select("id")
-        .ilike("username", normalized)
+        .eq("username", normalized)
         .neq("id", id)
         .maybeSingle();
       if (conflict) {

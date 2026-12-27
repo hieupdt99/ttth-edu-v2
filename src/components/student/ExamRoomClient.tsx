@@ -15,6 +15,7 @@ import {
   X,
 } from "lucide-react";
 import { MathRenderer } from "@/components/math/MathRenderer";
+import { createClient } from "@/lib/supabase/client";
 import type {
   FocusLogItem,
   McqOptions,
@@ -26,11 +27,15 @@ import { formatCountdown } from "./imageUtils";
 import {
   getDraftStorageKey,
   PART_TYPE_LABELS,
+  type DraftEssayImageMeta,
   type ExamDraftPayload,
   type ExamLoadResponse,
   type StudentAnswersMap,
   type UploadedEssayImage,
 } from "./types";
+
+const MAX_FILE_PICKER_PAUSE_MS = 120_000;
+const AUTO_SUBMIT_UPLOAD_WAIT_MS = 45_000;
 
 interface ExamRoomClientProps {
   examId: string;
@@ -112,11 +117,18 @@ export function ExamRoomClient({ examId }: ExamRoomClientProps) {
   const [submitting, setSubmitting] = useState(false);
   const [submitError, setSubmitError] = useState<string | null>(null);
   const [autoSubmitting, setAutoSubmitting] = useState(false);
+  const [waitingUploadsOnAutoSubmit, setWaitingUploadsOnAutoSubmit] =
+    useState(false);
 
   // Refs for stable event listeners & proctoring file-picker pause
   const draftLoadedRef = useRef(false);
+  const idempotencyKeyRef = useRef<string>("");
   const isFilePickerOpenRef = useRef(false);
+  const filePickerOpenedAtRef = useRef<number | null>(null);
   const filePickerGraceTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(
+    null,
+  );
+  const filePickerMaxTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(
     null,
   );
   const awayStartRef = useRef<number | null>(null);
@@ -149,11 +161,14 @@ export function ExamRoomClient({ examId }: ExamRoomClientProps) {
     focusLogsRef.current = focusLogs;
   }, [focusLogs]);
 
-  // Clear file picker grace timer on unmount
+  // Clear file picker timers on unmount
   useEffect(() => {
     return () => {
       if (filePickerGraceTimeoutRef.current) {
         clearTimeout(filePickerGraceTimeoutRef.current);
+      }
+      if (filePickerMaxTimeoutRef.current) {
+        clearTimeout(filePickerMaxTimeoutRef.current);
       }
     };
   }, []);
@@ -185,54 +200,103 @@ export function ExamRoomClient({ examId }: ExamRoomClientProps) {
         const offset = Date.parse(payload.serverNow) - Date.now();
         setClockOffsetMs(Number.isFinite(offset) ? offset : 0);
 
-        let restoredStartedAt = payload.serverNow;
+        // Always use server-authoritative startedAt for this attempt
+        const authoritativeStartedAt =
+          payload.attemptStartedAt || payload.serverNow;
         let restoredAnswers: StudentAnswersMap = {};
+        let restoredEssayImages: Record<string, UploadedEssayImage[]> = {};
         let restoredSwitches = 0;
         let restoredAway = 0;
         let restoredLogs: FocusLogItem[] = [];
+        let restoredIdempotencyKey = crypto.randomUUID();
+        const requiredPrefix = `${examId}/${payload.student.id}/`;
+        const pathsToSign: string[] = [];
 
         const draftKey = getDraftStorageKey(examId, payload.student.id);
         try {
           const rawDraft = window.localStorage.getItem(draftKey);
           if (rawDraft) {
             const parsed = JSON.parse(rawDraft) as Partial<ExamDraftPayload>;
-            if (
-              typeof parsed.startedAt === "string" &&
-              !Number.isNaN(Date.parse(parsed.startedAt))
-            ) {
-              // Chỉ giữ startedAt cũ nếu chưa quá xa so với hiện tại (24h)
-              const ageMs =
-                Date.parse(payload.serverNow) - Date.parse(parsed.startedAt);
-              if (ageMs >= -60_000 && ageMs <= 24 * 60 * 60 * 1000) {
-                restoredStartedAt = parsed.startedAt;
+            const attemptMatches =
+              !parsed.attemptNumber ||
+              parsed.attemptNumber === payload.attemptNumber;
+
+            if (attemptMatches) {
+              if (
+                typeof parsed.idempotencyKey === "string" &&
+                parsed.idempotencyKey.trim().length >= 8
+              ) {
+                restoredIdempotencyKey = parsed.idempotencyKey.trim();
               }
-            }
-            if (parsed.answers && typeof parsed.answers === "object") {
-              restoredAnswers = parsed.answers;
-            }
-            if (
-              typeof parsed.tabSwitchCount === "number" &&
-              Number.isFinite(parsed.tabSwitchCount)
-            ) {
-              restoredSwitches = Math.max(0, Math.round(parsed.tabSwitchCount));
-            }
-            if (
-              typeof parsed.totalAwaySeconds === "number" &&
-              Number.isFinite(parsed.totalAwaySeconds)
-            ) {
-              restoredAway = Math.max(0, Math.round(parsed.totalAwaySeconds));
-            }
-            if (Array.isArray(parsed.focusLogs)) {
-              restoredLogs = parsed.focusLogs;
+              if (parsed.answers && typeof parsed.answers === "object") {
+                restoredAnswers = parsed.answers;
+              }
+              if (
+                parsed.essayImages &&
+                typeof parsed.essayImages === "object"
+              ) {
+                const nextEssayMap: Record<string, UploadedEssayImage[]> = {};
+                for (const [qId, list] of Object.entries(parsed.essayImages)) {
+                  if (!Array.isArray(list)) continue;
+                  const validItems: UploadedEssayImage[] = [];
+                  for (const meta of list) {
+                    if (
+                      meta &&
+                      typeof meta.storagePath === "string" &&
+                      meta.storagePath.startsWith(requiredPrefix) &&
+                      !meta.storagePath.includes("..")
+                    ) {
+                      pathsToSign.push(meta.storagePath);
+                      validItems.push({
+                        localId:
+                          typeof meta.localId === "string" && meta.localId
+                            ? meta.localId
+                            : crypto.randomUUID(),
+                        questionId: qId,
+                        storagePath: meta.storagePath,
+                        fileSizeBytes:
+                          typeof meta.fileSizeBytes === "number" &&
+                          Number.isFinite(meta.fileSizeBytes)
+                            ? meta.fileSizeBytes
+                            : 0,
+                        previewUrl: null,
+                        blob: null,
+                        status: "uploaded",
+                      });
+                    }
+                  }
+                  if (validItems.length > 0) {
+                    nextEssayMap[qId] = validItems;
+                  }
+                }
+                restoredEssayImages = nextEssayMap;
+              }
+              if (
+                typeof parsed.tabSwitchCount === "number" &&
+                Number.isFinite(parsed.tabSwitchCount)
+              ) {
+                restoredSwitches = Math.max(0, Math.round(parsed.tabSwitchCount));
+              }
+              if (
+                typeof parsed.totalAwaySeconds === "number" &&
+                Number.isFinite(parsed.totalAwaySeconds)
+              ) {
+                restoredAway = Math.max(0, Math.round(parsed.totalAwaySeconds));
+              }
+              if (Array.isArray(parsed.focusLogs)) {
+                restoredLogs = parsed.focusLogs;
+              }
             }
           }
         } catch {
           // Bỏ qua lỗi đọc localStorage nếu bị khóa
         }
 
+        idempotencyKeyRef.current = restoredIdempotencyKey;
         setExamData(payload);
-        setStartedAt(restoredStartedAt);
+        setStartedAt(authoritativeStartedAt);
         setAnswers(restoredAnswers);
+        setEssayImages(restoredEssayImages);
         setTabSwitchCount(restoredSwitches);
         setTotalAwaySeconds(restoredAway);
         setFocusLogs(restoredLogs);
@@ -240,6 +304,41 @@ export function ExamRoomClient({ examId }: ExamRoomClientProps) {
           setActiveQuestionId(payload.questions[0].id);
         }
         draftLoadedRef.current = true;
+
+        // Best-effort hydrate signed preview URLs for restored essay images after F5
+        if (pathsToSign.length > 0) {
+          void (async () => {
+            try {
+              const supabase = createClient();
+              const { data: signedList } = await supabase.storage
+                .from("essay-submissions")
+                .createSignedUrls(pathsToSign, 3600);
+              if (!signedList || cancelled) return;
+              const signedMap = new Map<string, string>();
+              for (const item of signedList) {
+                if (item.path && item.signedUrl) {
+                  signedMap.set(item.path, item.signedUrl);
+                }
+              }
+              if (signedMap.size === 0) return;
+              setEssayImages((prev) => {
+                const updated: Record<string, UploadedEssayImage[]> = {};
+                for (const [qId, items] of Object.entries(prev)) {
+                  updated[qId] = items.map((img) =>
+                    !img.previewUrl &&
+                    img.storagePath &&
+                    signedMap.has(img.storagePath)
+                      ? { ...img, previewUrl: signedMap.get(img.storagePath)! }
+                      : img,
+                  );
+                }
+                return updated;
+              });
+            } catch {
+              // Keep placeholder cards if signed URL fetch fails
+            }
+          })();
+        }
       } catch {
         if (!cancelled) {
           setLoadError("Lỗi kết nối mạng khi tải đề thi. Vui lòng thử lại.");
@@ -257,13 +356,35 @@ export function ExamRoomClient({ examId }: ExamRoomClientProps) {
     };
   }, [examId]);
 
-  // Save draft to localStorage (NO base64 images)
+  // Save draft to localStorage (NO base64 images — only uploaded metadata)
   useEffect(() => {
     if (!examData || !draftLoadedRef.current || hasSubmittedRef.current) return;
     const draftKey = getDraftStorageKey(examId, examData.student.id);
+    const essayMetaMap: Record<string, DraftEssayImageMeta[]> = {};
+    for (const [qId, list] of Object.entries(essayImages)) {
+      const uploadedMeta: DraftEssayImageMeta[] = [];
+      list.forEach((img, idx) => {
+        if (img.status === "uploaded" && img.storagePath) {
+          uploadedMeta.push({
+            localId: img.localId,
+            questionId: qId,
+            storagePath: img.storagePath,
+            fileSizeBytes: img.fileSizeBytes,
+            orderIndex: idx,
+          });
+        }
+      });
+      if (uploadedMeta.length > 0) {
+        essayMetaMap[qId] = uploadedMeta;
+      }
+    }
+
     const payload: ExamDraftPayload = {
+      attemptNumber: examData.attemptNumber,
+      idempotencyKey: idempotencyKeyRef.current,
       startedAt,
       answers,
+      essayImages: essayMetaMap,
       tabSwitchCount,
       totalAwaySeconds,
       focusLogs,
@@ -279,30 +400,59 @@ export function ExamRoomClient({ examId }: ExamRoomClientProps) {
     examData,
     startedAt,
     answers,
+    essayImages,
     tabSwitchCount,
     totalAwaySeconds,
     focusLogs,
   ]);
 
   // File picker pause helpers (CRITICAL for mobile essay photo upload)
-  const scheduleFilePickerReset = useCallback((delayMs = 800) => {
+  const resetFilePickerFlag = useCallback(() => {
     if (filePickerGraceTimeoutRef.current) {
       clearTimeout(filePickerGraceTimeoutRef.current);
-    }
-    filePickerGraceTimeoutRef.current = setTimeout(() => {
-      isFilePickerOpenRef.current = false;
       filePickerGraceTimeoutRef.current = null;
-    }, delayMs);
+    }
+    if (filePickerMaxTimeoutRef.current) {
+      clearTimeout(filePickerMaxTimeoutRef.current);
+      filePickerMaxTimeoutRef.current = null;
+    }
+    isFilePickerOpenRef.current = false;
+    filePickerOpenedAtRef.current = null;
   }, []);
+
+  const scheduleFilePickerReset = useCallback(
+    (delayMs = 800) => {
+      if (filePickerGraceTimeoutRef.current) {
+        clearTimeout(filePickerGraceTimeoutRef.current);
+      }
+      filePickerGraceTimeoutRef.current = setTimeout(() => {
+        resetFilePickerFlag();
+      }, delayMs);
+    },
+    [resetFilePickerFlag],
+  );
 
   const handleFilePickerOpen = useCallback(() => {
     if (filePickerGraceTimeoutRef.current) {
       clearTimeout(filePickerGraceTimeoutRef.current);
       filePickerGraceTimeoutRef.current = null;
     }
+    if (filePickerMaxTimeoutRef.current) {
+      clearTimeout(filePickerMaxTimeoutRef.current);
+      filePickerMaxTimeoutRef.current = null;
+    }
     isFilePickerOpenRef.current = true;
+    filePickerOpenedAtRef.current = Date.now();
     awayStartRef.current = null;
-  }, []);
+
+    // Hard safety cap so proctoring can never stay permanently paused on iOS/WebView Cancel
+    filePickerMaxTimeoutRef.current = setTimeout(() => {
+      resetFilePickerFlag();
+      if (document.visibilityState === "hidden" && awayStartRef.current === null) {
+        awayStartRef.current = Date.now();
+      }
+    }, MAX_FILE_PICKER_PAUSE_MS);
+  }, [resetFilePickerFlag]);
 
   const handleFilePickerClose = useCallback(() => {
     scheduleFilePickerReset(800);
@@ -317,6 +467,30 @@ export function ExamRoomClient({ examId }: ExamRoomClientProps) {
       setSubmitError(null);
       if (isAuto) {
         setAutoSubmitting(true);
+      }
+
+      // If auto-submitting at 00:00 while essay images are still compressing/uploading,
+      // wait briefly inside the server grace window before sending the final payload.
+      if (isAuto) {
+        const waitStart = Date.now();
+        const hasPendingUploads = () =>
+          Object.values(essayImagesRef.current)
+            .flat()
+            .some(
+              (img) =>
+                img.status === "compressing" || img.status === "uploading",
+            );
+
+        if (hasPendingUploads()) {
+          setWaitingUploadsOnAutoSubmit(true);
+          while (
+            hasPendingUploads() &&
+            Date.now() - waitStart < AUTO_SUBMIT_UPLOAD_WAIT_MS
+          ) {
+            await new Promise((resolve) => setTimeout(resolve, 300));
+          }
+          setWaitingUploadsOnAutoSubmit(false);
+        }
       }
 
       const uploadedImagesPayload: Array<{
@@ -349,6 +523,7 @@ export function ExamRoomClient({ examId }: ExamRoomClientProps) {
             answers: answersRef.current,
             essayImages: uploadedImagesPayload,
             startedAt: startedAtRef.current,
+            idempotencyKey: idempotencyKeyRef.current || undefined,
             tabSwitchCount: tabSwitchCountRef.current,
             totalAwaySeconds: totalAwaySecondsRef.current,
             focusLogs: focusLogsRef.current,
@@ -479,14 +654,42 @@ export function ExamRoomClient({ examId }: ExamRoomClientProps) {
       }
     };
 
+    const handleUserReturnInteraction = () => {
+      if (
+        isFilePickerOpenRef.current &&
+        document.visibilityState === "visible" &&
+        Date.now() - (filePickerOpenedAtRef.current ?? 0) >= 500
+      ) {
+        scheduleFilePickerReset(250);
+      }
+    };
+
+    const handlePageShow = () => {
+      if (isFilePickerOpenRef.current) {
+        scheduleFilePickerReset(400);
+      }
+    };
+
     document.addEventListener("visibilitychange", handleVisibilityChange);
     window.addEventListener("blur", handleBlur);
     window.addEventListener("focus", handleFocus);
+    window.addEventListener("pageshow", handlePageShow);
+    window.addEventListener("pointerdown", handleUserReturnInteraction, {
+      passive: true,
+    });
+    window.addEventListener("touchstart", handleUserReturnInteraction, {
+      passive: true,
+    });
+    window.addEventListener("keydown", handleUserReturnInteraction);
 
     return () => {
       document.removeEventListener("visibilitychange", handleVisibilityChange);
       window.removeEventListener("blur", handleBlur);
       window.removeEventListener("focus", handleFocus);
+      window.removeEventListener("pageshow", handlePageShow);
+      window.removeEventListener("pointerdown", handleUserReturnInteraction);
+      window.removeEventListener("touchstart", handleUserReturnInteraction);
+      window.removeEventListener("keydown", handleUserReturnInteraction);
     };
   }, [examData?.exam.enable_proctoring, scheduleFilePickerReset]);
 
@@ -674,13 +877,13 @@ export function ExamRoomClient({ examId }: ExamRoomClientProps) {
   return (
     <div className="space-y-4 pb-20 lg:pb-8">
       {/* Compact exam header bar */}
-      <div className="sticky top-0 z-30 -mx-4 border-b border-border bg-card/95 px-4 py-3 backdrop-blur sm:-mx-6 sm:px-6 lg:mx-0 lg:rounded-xl lg:border">
-        <div className="flex flex-wrap items-center justify-between gap-3">
+      <div className="sticky top-0 z-30 -mx-4 border-b border-border bg-card/95 px-4 py-2.5 backdrop-blur sm:-mx-6 sm:px-6 sm:py-3 lg:mx-0 lg:rounded-xl lg:border">
+        <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between sm:gap-3">
           <div className="min-w-0 flex-1">
-            <h1 className="truncate text-base font-bold text-foreground sm:text-lg">
+            <h1 className="truncate text-sm font-bold text-foreground sm:text-lg">
               {examData.exam.title}
             </h1>
-            <div className="mt-0.5 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-muted-foreground">
+            <div className="mt-0.5 flex flex-wrap items-center gap-x-2.5 gap-y-0.5 text-[11px] text-muted-foreground sm:gap-x-3 sm:text-xs">
               <span>
                 Đã làm{" "}
                 <strong className="font-mono tabular-nums text-foreground">
@@ -688,7 +891,7 @@ export function ExamRoomClient({ examId }: ExamRoomClientProps) {
                 </strong>{" "}
                 câu
               </span>
-              <span>Lần thi #{examData.usedAttempts + 1}</span>
+              <span>Lần thi #{examData.attemptNumber}</span>
               {examData.exam.enable_proctoring && (
                 <span
                   className={`inline-flex items-center gap-1 font-medium ${
@@ -704,9 +907,9 @@ export function ExamRoomClient({ examId }: ExamRoomClientProps) {
             </div>
           </div>
 
-          <div className="flex items-center gap-2">
+          <div className="flex items-center justify-between gap-2 sm:justify-end">
             <div
-              className={`inline-flex items-center gap-1.5 rounded-lg border px-3 py-1.5 font-mono text-sm font-semibold tabular-nums sm:text-base ${
+              className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 font-mono text-sm font-semibold tabular-nums sm:px-3 sm:text-base ${
                 timerUrgent
                   ? "border-destructive bg-destructive-soft text-destructive"
                   : timerWarning
@@ -721,27 +924,29 @@ export function ExamRoomClient({ examId }: ExamRoomClientProps) {
                 : "--:--"}
             </div>
 
-            <button
-              type="button"
-              onClick={() => setShowMobilePalette(true)}
-              className="inline-flex min-h-[40px] items-center justify-center rounded-lg border border-border bg-card px-2.5 text-foreground hover:bg-muted lg:hidden"
-              aria-label="Mở bảng chọn câu hỏi"
-            >
-              <Grid2x2 className="h-4 w-4" aria-hidden="true" />
-            </button>
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={() => setShowMobilePalette(true)}
+                className="inline-flex min-h-[40px] min-w-[40px] items-center justify-center rounded-lg border border-border bg-card px-2.5 text-foreground hover:bg-muted lg:hidden"
+                aria-label="Mở bảng chọn câu hỏi"
+              >
+                <Grid2x2 className="h-4 w-4" aria-hidden="true" />
+              </button>
 
-            <button
-              type="button"
-              onClick={() => {
-                setSubmitError(null);
-                setShowConfirmModal(true);
-              }}
-              disabled={submitting}
-              className="inline-flex min-h-[40px] items-center gap-1.5 rounded-lg bg-primary px-4 py-2 text-xs font-semibold text-on-primary transition-colors hover:bg-primary-hover disabled:opacity-60 sm:text-sm"
-            >
-              <Send className="h-4 w-4" aria-hidden="true" />
-              <span>Nộp bài</span>
-            </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setSubmitError(null);
+                  setShowConfirmModal(true);
+                }}
+                disabled={submitting}
+                className="inline-flex min-h-[40px] items-center gap-1.5 rounded-lg bg-primary px-3.5 py-2 text-xs font-semibold text-on-primary transition-colors hover:bg-primary-hover disabled:opacity-60 sm:px-4 sm:text-sm"
+              >
+                <Send className="h-4 w-4" aria-hidden="true" />
+                <span>Nộp bài</span>
+              </button>
+            </div>
           </div>
         </div>
       </div>
@@ -809,7 +1014,7 @@ export function ExamRoomClient({ examId }: ExamRoomClientProps) {
                   <article
                     key={q.id}
                     id={`question-${q.id}`}
-                    className={`scroll-mt-24 rounded-xl border bg-card p-5 transition-colors ${
+                    className={`scroll-mt-32 rounded-xl border bg-card p-5 transition-colors lg:scroll-mt-24 ${
                       activeQuestionId === q.id
                         ? "border-secondary"
                         : "border-border"
@@ -840,7 +1045,7 @@ export function ExamRoomClient({ examId }: ExamRoomClientProps) {
                       ) : null}
                     </div>
 
-                    <div className="text-[15px] leading-relaxed text-foreground">
+                    <div className="max-w-full overflow-x-auto text-[15px] leading-relaxed text-foreground">
                       <MathRenderer content={q.stem} />
                     </div>
 
@@ -886,7 +1091,7 @@ export function ExamRoomClient({ examId }: ExamRoomClientProps) {
                               >
                                 {key}
                               </span>
-                              <span className="min-w-0 flex-1 pt-0.5">
+                              <span className="min-w-0 max-w-full flex-1 overflow-x-auto pt-0.5">
                                 <MathRenderer content={qMcqOptions[key]} />
                               </span>
                             </button>
@@ -914,7 +1119,7 @@ export function ExamRoomClient({ examId }: ExamRoomClientProps) {
                                 <span className="mt-0.5 inline-flex h-6 w-6 shrink-0 items-center justify-center rounded bg-muted font-mono text-xs font-semibold text-primary">
                                   {opt.id})
                                 </span>
-                                <div className="min-w-0 flex-1">
+                                <div className="min-w-0 max-w-full flex-1 overflow-x-auto">
                                   <MathRenderer content={opt.text} />
                                 </div>
                               </div>
@@ -1279,7 +1484,9 @@ export function ExamRoomClient({ examId }: ExamRoomClientProps) {
           <Loader2 className="h-10 w-10 animate-spin" aria-hidden="true" />
           <p className="text-lg font-bold">Đã hết giờ làm bài</p>
           <p className="text-sm text-white/85">
-            Hệ thống đang tự động thu bài và chấm điểm...
+            {waitingUploadsOnAutoSubmit
+              ? "Đang chờ ảnh tự luận tải lên hoàn tất trước khi thu bài..."
+              : "Hệ thống đang tự động thu bài và chấm điểm..."}
           </p>
         </div>
       )}

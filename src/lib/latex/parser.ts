@@ -289,6 +289,8 @@ function splitTopLevelRows(body: string): string[] {
   let envDepth = 0;
   let inMathSingle = false;
   let inMathDouble = false;
+  let inMathParen = false;
+  let inMathBracket = false;
   let start = 0;
   let i = 0;
 
@@ -311,7 +313,7 @@ function splitTopLevelRows(body: string): string[] {
       continue;
     }
 
-    if (ch === "$" && !isEscaped(body, i)) {
+    if (ch === "$" && !isEscaped(body, i) && !inMathParen && !inMathBracket) {
       if (body[i + 1] === "$" && !inMathSingle) {
         inMathDouble = !inMathDouble;
         i += 2;
@@ -322,6 +324,32 @@ function splitTopLevelRows(body: string): string[] {
       }
       i++;
       continue;
+    }
+
+    if (!inMathSingle && !inMathDouble && !inMathBracket) {
+      if (body.startsWith("\\(", i) && !isEscaped(body, i) && !inMathParen) {
+        inMathParen = true;
+        i += 2;
+        continue;
+      }
+      if (body.startsWith("\\)", i) && !isEscaped(body, i) && inMathParen) {
+        inMathParen = false;
+        i += 2;
+        continue;
+      }
+    }
+
+    if (!inMathSingle && !inMathDouble && !inMathParen) {
+      if (body.startsWith("\\[", i) && !isEscaped(body, i) && !inMathBracket) {
+        inMathBracket = true;
+        i += 2;
+        continue;
+      }
+      if (body.startsWith("\\]", i) && !isEscaped(body, i) && inMathBracket) {
+        inMathBracket = false;
+        i += 2;
+        continue;
+      }
     }
 
     if (ch === "{" && !isEscaped(body, i)) {
@@ -340,6 +368,8 @@ function splitTopLevelRows(body: string): string[] {
       envDepth === 0 &&
       !inMathSingle &&
       !inMathDouble &&
+      !inMathParen &&
+      !inMathBracket &&
       ch === "\\" &&
       body[i + 1] === "\\" &&
       !isEscaped(body, i)
@@ -371,6 +401,8 @@ function splitTopLevelCells(row: string): string[] {
   let envDepth = 0;
   let inMathSingle = false;
   let inMathDouble = false;
+  let inMathParen = false;
+  let inMathBracket = false;
   let start = 0;
   let i = 0;
 
@@ -388,7 +420,7 @@ function splitTopLevelCells(row: string): string[] {
       continue;
     }
 
-    if (ch === "$" && !isEscaped(row, i)) {
+    if (ch === "$" && !isEscaped(row, i) && !inMathParen && !inMathBracket) {
       if (row[i + 1] === "$" && !inMathSingle) {
         inMathDouble = !inMathDouble;
         i += 2;
@@ -399,6 +431,32 @@ function splitTopLevelCells(row: string): string[] {
       }
       i++;
       continue;
+    }
+
+    if (!inMathSingle && !inMathDouble && !inMathBracket) {
+      if (row.startsWith("\\(", i) && !isEscaped(row, i) && !inMathParen) {
+        inMathParen = true;
+        i += 2;
+        continue;
+      }
+      if (row.startsWith("\\)", i) && !isEscaped(row, i) && inMathParen) {
+        inMathParen = false;
+        i += 2;
+        continue;
+      }
+    }
+
+    if (!inMathSingle && !inMathDouble && !inMathParen) {
+      if (row.startsWith("\\[", i) && !isEscaped(row, i) && !inMathBracket) {
+        inMathBracket = true;
+        i += 2;
+        continue;
+      }
+      if (row.startsWith("\\]", i) && !isEscaped(row, i) && inMathBracket) {
+        inMathBracket = false;
+        i += 2;
+        continue;
+      }
     }
 
     if (ch === "{" && !isEscaped(row, i)) {
@@ -418,7 +476,9 @@ function splitTopLevelCells(row: string): string[] {
       braceDepth === 0 &&
       envDepth === 0 &&
       !inMathSingle &&
-      !inMathDouble
+      !inMathDouble &&
+      !inMathParen &&
+      !inMathBracket
     ) {
       cells.push(row.slice(start, i));
       start = i + 1;

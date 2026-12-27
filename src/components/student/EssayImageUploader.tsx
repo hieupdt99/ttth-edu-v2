@@ -6,6 +6,7 @@ import {
   Camera,
   CheckCircle2,
   Eye,
+  Image as ImageIcon,
   ImagePlus,
   Loader2,
   RefreshCw,
@@ -35,6 +36,25 @@ interface EssayImageUploaderProps {
   disabled?: boolean;
 }
 
+const IMAGE_EXT_REGEX = /\.(jpe?g|png|webp|gif|heic|heif)$/i;
+const HEIC_REGEX = /\.(heic|heif)$/i;
+
+function isAllowedImageFile(file: File): boolean {
+  if (file.type && file.type.startsWith("image/")) {
+    return true;
+  }
+  if (!file.type) {
+    return IMAGE_EXT_REGEX.test(file.name);
+  }
+  return false;
+}
+
+function revokeBlobUrl(url: string | null | undefined) {
+  if (url && url.startsWith("blob:")) {
+    URL.revokeObjectURL(url);
+  }
+}
+
 export function EssayImageUploader({
   examId,
   userId,
@@ -48,6 +68,7 @@ export function EssayImageUploader({
   const cameraInputRef = useRef<HTMLInputElement | null>(null);
   const galleryInputRef = useRef<HTMLInputElement | null>(null);
   const [rotatingId, setRotatingId] = useState<string | null>(null);
+  const [formatError, setFormatError] = useState<string | null>(null);
   const [previewImage, setPreviewImage] = useState<UploadedEssayImage | null>(
     null,
   );
@@ -64,6 +85,7 @@ export function EssayImageUploader({
     return () => {
       camEl?.removeEventListener("cancel", handleCancel);
       galEl?.removeEventListener("cancel", handleCancel);
+      onFilePickerClose();
     };
   }, [onFilePickerClose]);
 
@@ -137,9 +159,15 @@ export function EssayImageUploader({
     onFilePickerClose();
 
     if (files.length === 0) return;
+    setFormatError(null);
+
+    const rejectedNames: string[] = [];
 
     for (const file of files) {
-      if (!file.type.startsWith("image/")) continue;
+      if (!isAllowedImageFile(file)) {
+        rejectedNames.push(file.name || "tệp không rõ tên");
+        continue;
+      }
 
       const localId = crypto.randomUUID();
       const tempPreviewUrl = URL.createObjectURL(file);
@@ -160,7 +188,7 @@ export function EssayImageUploader({
       try {
         const compressed = await compressImageToBlob(file);
         const compressedPreviewUrl = URL.createObjectURL(compressed.blob);
-        URL.revokeObjectURL(tempPreviewUrl);
+        revokeBlobUrl(tempPreviewUrl);
 
         onImagesChange(questionId, (prev) =>
           prev.map((img) =>
@@ -182,8 +210,11 @@ export function EssayImageUploader({
           compressed.ext,
         );
       } catch (err) {
-        const message =
-          err instanceof Error
+        const isHeic =
+          HEIC_REGEX.test(file.name) || /heic|heif/i.test(file.type);
+        const message = isHeic
+          ? "Trình duyệt chưa hỗ trợ trực tiếp ảnh HEIC. Vui lòng chụp trực tiếp hoặc chọn ảnh JPG/PNG."
+          : err instanceof Error
             ? err.message
             : "Không thể xử lý ảnh. Vui lòng thử lại.";
         onImagesChange(questionId, (prev) =>
@@ -194,6 +225,12 @@ export function EssayImageUploader({
           ),
         );
       }
+    }
+
+    if (rejectedNames.length > 0) {
+      setFormatError(
+        `Đã bỏ qua tệp không hỗ trợ (${rejectedNames.join(", ")}). Chỉ chấp nhận ảnh JPG, PNG, WEBP, GIF hoặc HEIC.`,
+      );
     }
   }
 
@@ -240,7 +277,7 @@ export function EssayImageUploader({
         rotated.ext,
       );
 
-      URL.revokeObjectURL(oldPreviewUrl);
+      revokeBlobUrl(oldPreviewUrl);
 
       if (newPath && oldPath) {
         const supabase = createClient();
@@ -281,7 +318,7 @@ export function EssayImageUploader({
     onImagesChange(questionId, (prev) =>
       prev.filter((img) => img.localId !== image.localId),
     );
-    URL.revokeObjectURL(image.previewUrl);
+    revokeBlobUrl(image.previewUrl);
 
     if (previewImage?.localId === image.localId) {
       setPreviewImage(null);
@@ -356,6 +393,16 @@ export function EssayImageUploader({
         </span>
       </div>
 
+      {formatError && (
+        <div
+          role="alert"
+          className="flex items-start gap-2 rounded-lg border border-destructive/30 bg-destructive-soft px-3 py-2 text-xs text-destructive"
+        >
+          <AlertCircle className="mt-0.5 h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+          <span>{formatError}</span>
+        </div>
+      )}
+
       {images.length > 0 && (
         <div className="grid grid-cols-2 gap-3 sm:grid-cols-3">
           {images.map((img, idx) => (
@@ -365,24 +412,34 @@ export function EssayImageUploader({
             >
               <button
                 type="button"
-                onClick={() => setPreviewImage(img)}
-                className="group relative block aspect-[4/3] w-full overflow-hidden bg-muted"
+                disabled={!img.previewUrl}
+                onClick={() => img.previewUrl && setPreviewImage(img)}
+                className="group relative block aspect-[4/3] w-full overflow-hidden bg-muted disabled:cursor-default"
                 aria-label={`Xem lớn ảnh trang ${idx + 1}`}
               >
-                {/* eslint-disable-next-line @next/next/no-img-element */}
-                <img
-                  src={img.previewUrl}
-                  alt={`Bài làm tự luận trang ${idx + 1}`}
-                  className="h-full w-full object-cover"
-                />
+                {img.previewUrl ? (
+                  <>
+                    {/* eslint-disable-next-line @next/next/no-img-element */}
+                    <img
+                      src={img.previewUrl}
+                      alt={`Bài làm tự luận trang ${idx + 1}`}
+                      className="h-full w-full object-cover"
+                    />
+                    <span className="absolute inset-0 flex items-center justify-center bg-foreground/0 transition-colors group-hover:bg-foreground/20">
+                      <Eye
+                        className="h-5 w-5 text-white opacity-0 transition-opacity group-hover:opacity-100"
+                        aria-hidden="true"
+                      />
+                    </span>
+                  </>
+                ) : (
+                  <div className="flex h-full w-full flex-col items-center justify-center gap-1.5 px-2 text-center text-muted-foreground">
+                    <ImageIcon className="h-6 w-6 text-success" aria-hidden="true" />
+                    <span className="text-[11px] font-medium">Ảnh đã tải lên</span>
+                  </div>
+                )}
                 <span className="absolute left-1.5 top-1.5 rounded bg-foreground/75 px-1.5 py-0.5 font-mono text-[11px] font-medium tabular-nums text-white">
                   Trang {idx + 1}
-                </span>
-                <span className="absolute inset-0 flex items-center justify-center bg-foreground/0 transition-colors group-hover:bg-foreground/20">
-                  <Eye
-                    className="h-5 w-5 text-white opacity-0 transition-opacity group-hover:opacity-100"
-                    aria-hidden="true"
-                  />
                 </span>
               </button>
 
@@ -480,7 +537,7 @@ export function EssayImageUploader({
         </div>
       )}
 
-      {previewImage && (
+      {previewImage && previewImage.previewUrl && (
         <div
           className="fixed inset-0 z-50 flex items-center justify-center bg-foreground/75 p-4"
           role="dialog"

@@ -171,7 +171,7 @@ export async function POST(request: Request) {
   const { data: existingProfile } = await admin
     .from("profiles")
     .select("id")
-    .ilike("username", username)
+    .eq("username", username)
     .maybeSingle();
 
   if (existingProfile) {

@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import { createClient } from "@/lib/supabase/server";
 import { createAdminClient } from "@/lib/supabase/admin";
+import { isValidUsername, normalizeUsername } from "@/app/api/teacher/_auth";
 
 interface LoginRequestBody {
   identifier?: string;
@@ -33,10 +34,18 @@ export async function POST(request: Request) {
 
   // If user enters a student username (no '@'), resolve its auth email server-side
   if (!identifier.includes("@")) {
+    const normalizedUsername = normalizeUsername(identifier);
+    if (!isValidUsername(normalizedUsername)) {
+      return NextResponse.json(
+        { error: "Sai tài khoản hoặc mật khẩu." },
+        { status: 401 },
+      );
+    }
+
     const { data: profileByUsername, error: lookupError } = await admin
       .from("profiles")
       .select("id")
-      .ilike("username", identifier)
+      .eq("username", normalizedUsername)
       .maybeSingle();
 
     if (lookupError || !profileByUsername) {

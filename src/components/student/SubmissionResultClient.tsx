@@ -24,6 +24,7 @@ import {
 import type {
   DifficultyLevel,
   McqOptions,
+  StudentSafeTrueFalseOption,
   TrueFalseOption,
 } from "@/types/database";
 import { formatDateTimeVi, formatFileSize } from "./imageUtils";
@@ -197,6 +198,7 @@ export function SubmissionResultClient({
   }
 
   const { submission, exam } = data;
+  const answersRevealed = data.answers_revealed !== false;
   const isPendingEssay = submission.status === "pending_essay";
   const durationSeconds = Math.max(
     0,
@@ -356,6 +358,17 @@ export function SubmissionResultClient({
         </div>
       </section>
 
+      {/* Hidden answers notice while student still has remaining attempts */}
+      {!answersRevealed && data.answers_hidden_reason && (
+        <div
+          role="status"
+          className="flex items-start gap-2.5 rounded-xl border border-secondary/30 bg-secondary/10 px-4 py-3 text-xs text-primary sm:text-sm"
+        >
+          <BookOpen className="mt-0.5 h-4 w-4 shrink-0 text-secondary" aria-hidden="true" />
+          <span>{data.answers_hidden_reason}</span>
+        </div>
+      )}
+
       {/* Filter pills */}
       <div className="flex flex-wrap items-center gap-2" role="tablist">
         <FilterPill
@@ -437,6 +450,13 @@ export function SubmissionResultClient({
                         Đúng {q.true_false_correct_count}/
                         {q.true_false_total_count} ý
                       </span>
+                    ) : q.part_type === "essay" &&
+                      q.earned_score !== null &&
+                      q.earned_score > 0 &&
+                      q.earned_score < q.max_points ? (
+                      <span className="rounded-full bg-warning-soft px-2 py-0.5 text-[11px] font-semibold text-warning">
+                        Đạt một phần
+                      </span>
                     ) : (
                       <span className="inline-flex items-center gap-1 rounded-full bg-destructive-soft px-2 py-0.5 text-[11px] font-semibold text-destructive">
                         <XCircle className="h-3 w-3" aria-hidden="true" />
@@ -486,6 +506,7 @@ export function SubmissionResultClient({
                 <div className="mt-4">
                   <QuestionAnswerComparison
                     question={q}
+                    answersRevealed={answersRevealed}
                     essayImagesCleaned={submission.essay_images_cleaned}
                     onPreviewImage={setPreviewImageUrl}
                   />
@@ -612,10 +633,12 @@ function FilterPill({
 
 function QuestionAnswerComparison({
   question: q,
+  answersRevealed,
   essayImagesCleaned,
   onPreviewImage,
 }: {
   question: SubmissionDetailQuestion;
+  answersRevealed: boolean;
   essayImagesCleaned: boolean;
   onPreviewImage: (url: string) => void;
 }) {
@@ -624,20 +647,22 @@ function QuestionAnswerComparison({
       q.options && !Array.isArray(q.options) ? (q.options as McqOptions) : null;
     const studentChoice =
       typeof q.student_answer === "string" ? q.student_answer : null;
-    const correctChoice = q.correct_answer;
+    const correctChoice = answersRevealed ? q.correct_answer : null;
 
     return (
       <div className="space-y-3">
         {options && (
           <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
             {(["A", "B", "C", "D"] as const).map((key) => {
-              const isCorrectOption = correctChoice === key;
+              const isCorrectOption = answersRevealed && correctChoice === key;
               const isStudentOption = studentChoice === key;
               const style = isCorrectOption
                 ? "border-success bg-success-soft text-foreground"
-                : isStudentOption && !isCorrectOption
+                : isStudentOption && answersRevealed && !isCorrectOption
                   ? "border-destructive bg-destructive-soft text-foreground"
-                  : "border-border bg-background/50 text-foreground";
+                  : isStudentOption && !answersRevealed
+                    ? "border-secondary bg-secondary/10 text-foreground"
+                    : "border-border bg-background/50 text-foreground";
 
               return (
                 <div
@@ -648,9 +673,11 @@ function QuestionAnswerComparison({
                     className={`mt-0.5 inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-full font-mono text-xs font-bold ${
                       isCorrectOption
                         ? "bg-success text-white"
-                        : isStudentOption
+                        : isStudentOption && answersRevealed
                           ? "bg-destructive text-white"
-                          : "border border-border bg-card text-muted-foreground"
+                          : isStudentOption && !answersRevealed
+                            ? "bg-secondary text-on-secondary"
+                            : "border border-border bg-card text-muted-foreground"
                     }`}
                   >
                     {key}
@@ -662,8 +689,13 @@ function QuestionAnswerComparison({
                         Đáp án đúng
                       </p>
                     )}
-                    {isStudentOption && !isCorrectOption && (
+                    {isStudentOption && answersRevealed && !isCorrectOption && (
                       <p className="mt-0.5 text-[11px] font-semibold text-destructive">
+                        Bạn đã chọn
+                      </p>
+                    )}
+                    {isStudentOption && !answersRevealed && (
+                      <p className="mt-0.5 text-[11px] font-semibold text-secondary">
                         Bạn đã chọn
                       </p>
                     )}
@@ -681,12 +713,16 @@ function QuestionAnswerComparison({
               {studentChoice ?? "Bỏ trống"}
             </strong>
           </span>
-          <span>
-            Đáp án đúng:{" "}
-            <strong className="font-mono text-success">
-              {correctChoice ?? "—"}
-            </strong>
-          </span>
+          {answersRevealed ? (
+            <span>
+              Đáp án đúng:{" "}
+              <strong className="font-mono text-success">
+                {correctChoice ?? "—"}
+              </strong>
+            </span>
+          ) : (
+            <span className="text-muted-foreground">Đáp án đúng: Đang ẩn</span>
+          )}
         </div>
       </div>
     );
@@ -694,27 +730,39 @@ function QuestionAnswerComparison({
 
   if (q.part_type === "true_false") {
     const options = Array.isArray(q.options)
-      ? (q.options as TrueFalseOption[])
+      ? (q.options as Array<TrueFalseOption | StudentSafeTrueFalseOption>)
       : [];
     const details = q.true_false_details ?? [];
+    const studentMap =
+      q.student_answer && typeof q.student_answer === "object"
+        ? q.student_answer
+        : {};
 
     return (
       <div className="divide-y divide-border overflow-hidden rounded-lg border border-border">
         {options.map((opt) => {
           const detail = details.find((d) => d.id === opt.id);
-          const studentVal = detail?.studentAnswer ?? null;
-          const correctVal = opt.answer;
+          const studentVal = answersRevealed
+            ? (detail?.studentAnswer ?? null)
+            : (typeof studentMap[opt.id] === "boolean"
+                ? studentMap[opt.id]!
+                : null);
+          const hasCorrectBool =
+            answersRevealed && "answer" in opt && typeof opt.answer === "boolean";
+          const correctVal = hasCorrectBool ? opt.answer : null;
           const isRight = detail?.isCorrect ?? false;
 
           return (
             <div
               key={opt.id}
               className={`flex flex-col gap-2 p-3 sm:flex-row sm:items-center sm:justify-between ${
-                isRight
-                  ? "bg-success-soft/60"
-                  : studentVal !== null
-                    ? "bg-destructive-soft/60"
-                    : "bg-background/40"
+                !answersRevealed
+                  ? "bg-background/40"
+                  : isRight
+                    ? "bg-success-soft/60"
+                    : studentVal !== null
+                      ? "bg-destructive-soft/60"
+                      : "bg-background/40"
               }`}
             >
               <div className="flex items-start gap-2 text-[14.5px]">
@@ -733,9 +781,11 @@ function QuestionAnswerComparison({
                     className={
                       studentVal === null
                         ? "text-muted-foreground"
-                        : isRight
-                          ? "text-success"
-                          : "text-destructive"
+                        : !answersRevealed
+                          ? "text-foreground"
+                          : isRight
+                            ? "text-success"
+                            : "text-destructive"
                     }
                   >
                     {studentVal === null
@@ -745,13 +795,17 @@ function QuestionAnswerComparison({
                         : "Sai"}
                   </strong>
                 </span>
-                <span className="text-muted-foreground">·</span>
-                <span className="text-muted-foreground">
-                  Đáp án:{" "}
-                  <strong className="text-primary">
-                    {correctVal ? "Đúng" : "Sai"}
-                  </strong>
-                </span>
+                {hasCorrectBool && (
+                  <>
+                    <span className="text-muted-foreground">·</span>
+                    <span className="text-muted-foreground">
+                      Đáp án:{" "}
+                      <strong className="text-primary">
+                        {correctVal ? "Đúng" : "Sai"}
+                      </strong>
+                    </span>
+                  </>
+                )}
               </div>
             </div>
           );
@@ -779,12 +833,22 @@ function QuestionAnswerComparison({
             {studentVal ?? "Bỏ trống"}
           </p>
         </div>
-        <div className="rounded-lg border border-success/40 bg-success-soft/60 p-3">
+        <div
+          className={`rounded-lg border p-3 ${
+            answersRevealed
+              ? "border-success/40 bg-success-soft/60"
+              : "border-border bg-muted/40"
+          }`}
+        >
           <p className="text-[11px] font-medium text-muted-foreground">
             Đáp án đúng
           </p>
-          <p className="mt-0.5 font-mono text-base font-semibold tabular-nums text-success">
-            {q.correct_answer ?? "—"}
+          <p
+            className={`mt-0.5 font-mono text-base font-semibold tabular-nums ${
+              answersRevealed ? "text-success" : "text-muted-foreground"
+            }`}
+          >
+            {answersRevealed ? (q.correct_answer ?? "—") : "Đang ẩn"}
           </p>
         </div>
       </div>
