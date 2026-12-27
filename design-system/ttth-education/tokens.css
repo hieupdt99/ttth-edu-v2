@@ -1,0 +1,25 @@
+/* TTTH Education Portal v2 — Design Tokens (Phương án A: Academic Slate Navy) */
+:root {
+  --color-background: #F8FAFC;
+  --color-card: #FFFFFF;
+  --color-foreground: #0F172A;
+  --color-muted: #E9EEF5;
+  --color-muted-foreground: #475569;
+  --color-border: #CBD5E1;
+
+  --color-primary: #1E3A5F;
+  --color-primary-hover: #162D4A;
+  --color-on-primary: #FFFFFF;
+
+  --color-secondary: #0284C7;
+  --color-on-secondary: #FFFFFF;
+
+  --color-ring: #0284C7;
+
+  --color-success: #0F766E;
+  --color-success-soft: #F0FDFA;
+  --color-warning: #B45309;
+  --color-warning-soft: #FFFBEB;
+  --color-destructive: #DC2626;
+  --color-destructive-soft: #FEF2F2;
+}

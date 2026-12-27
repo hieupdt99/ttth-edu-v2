@@ -1,0 +1,411 @@
+export type Json =
+  | string
+  | number
+  | boolean
+  | null
+  | { [key: string]: Json | undefined }
+  | Json[];
+
+export type Database = {
+  __InternalSupabase: {
+    PostgrestVersion: "17.2";
+  };
+  public: {
+    Tables: {
+      classes: {
+        Row: {
+          created_at: string;
+          grade: number;
+          id: string;
+          name: string;
+        };
+        Insert: {
+          created_at?: string;
+          grade: number;
+          id?: string;
+          name: string;
+        };
+        Update: {
+          created_at?: string;
+          grade?: number;
+          id?: string;
+          name?: string;
+        };
+        Relationships: [];
+      };
+      essay_images: {
+        Row: {
+          created_at: string;
+          file_size_bytes: number;
+          id: string;
+          order_index: number;
+          question_id: string;
+          storage_path: string;
+          submission_id: string;
+        };
+        Insert: {
+          created_at?: string;
+          file_size_bytes?: number;
+          id?: string;
+          order_index?: number;
+          question_id: string;
+          storage_path: string;
+          submission_id: string;
+        };
+        Update: {
+          created_at?: string;
+          file_size_bytes?: number;
+          id?: string;
+          order_index?: number;
+          question_id?: string;
+          storage_path?: string;
+          submission_id?: string;
+        };
+        Relationships: [
+          {
+            foreignKeyName: "essay_images_question_id_fkey";
+            columns: ["question_id"];
+            isOneToOne: false;
+            referencedRelation: "exam_questions";
+            referencedColumns: ["id"];
+          },
+          {
+            foreignKeyName: "essay_images_submission_id_fkey";
+            columns: ["submission_id"];
+            isOneToOne: false;
+            referencedRelation: "exam_submissions";
+            referencedColumns: ["id"];
+          },
+        ];
+      };
+      exam_questions: {
+        Row: {
+          correct_answer: string | null;
+          created_at: string;
+          difficulty: string | null;
+          exam_id: string;
+          id: string;
+          id6_code: string | null;
+          image_url: string | null;
+          max_points: number;
+          options: Json | null;
+          order_index: number;
+          part_type: string;
+          raw_solution: string | null;
+          solution_steps: NonNullable<Json>;
+          stem: string;
+          topic_code: string | null;
+        };
+        Insert: {
+          correct_answer?: string | null;
+          created_at?: string;
+          difficulty?: string | null;
+          exam_id: string;
+          id?: string;
+          id6_code?: string | null;
+          image_url?: string | null;
+          max_points?: number;
+          options?: Json | null;
+          order_index: number;
+          part_type: string;
+          raw_solution?: string | null;
+          solution_steps?: NonNullable<Json>;
+          stem: string;
+          topic_code?: string | null;
+        };
+        Update: {
+          correct_answer?: string | null;
+          created_at?: string;
+          difficulty?: string | null;
+          exam_id?: string;
+          id?: string;
+          id6_code?: string | null;
+          image_url?: string | null;
+          max_points?: number;
+          options?: Json | null;
+          order_index?: number;
+          part_type?: string;
+          raw_solution?: string | null;
+          solution_steps?: NonNullable<Json>;
+          stem?: string;
+          topic_code?: string | null;
+        };
+        Relationships: [
+          {
+            foreignKeyName: "exam_questions_exam_id_fkey";
+            columns: ["exam_id"];
+            isOneToOne: false;
+            referencedRelation: "mock_exams";
+            referencedColumns: ["id"];
+          },
+        ];
+      };
+      exam_submissions: {
+        Row: {
+          answers: NonNullable<Json>;
+          attempt_number: number;
+          auto_score: number;
+          essay_grades: NonNullable<Json>;
+          essay_images_cleaned: boolean;
+          essay_score: number;
+          exam_id: string;
+          focus_logs: NonNullable<Json>;
+          graded_at: string | null;
+          id: string;
+          started_at: string;
+          status: string;
+          student_id: string;
+          submitted_at: string;
+          tab_switch_count: number;
+          total_away_seconds: number;
+          total_score: number;
+        };
+        Insert: {
+          answers?: NonNullable<Json>;
+          attempt_number?: number;
+          auto_score?: number;
+          essay_grades?: NonNullable<Json>;
+          essay_images_cleaned?: boolean;
+          essay_score?: number;
+          exam_id: string;
+          focus_logs?: NonNullable<Json>;
+          graded_at?: string | null;
+          id?: string;
+          started_at: string;
+          status?: string;
+          student_id: string;
+          submitted_at?: string;
+          tab_switch_count?: number;
+          total_away_seconds?: number;
+          total_score?: number;
+        };
+        Update: {
+          answers?: NonNullable<Json>;
+          attempt_number?: number;
+          auto_score?: number;
+          essay_grades?: NonNullable<Json>;
+          essay_images_cleaned?: boolean;
+          essay_score?: number;
+          exam_id?: string;
+          focus_logs?: NonNullable<Json>;
+          graded_at?: string | null;
+          id?: string;
+          started_at?: string;
+          status?: string;
+          student_id?: string;
+          submitted_at?: string;
+          tab_switch_count?: number;
+          total_away_seconds?: number;
+          total_score?: number;
+        };
+        Relationships: [
+          {
+            foreignKeyName: "exam_submissions_exam_id_fkey";
+            columns: ["exam_id"];
+            isOneToOne: false;
+            referencedRelation: "mock_exams";
+            referencedColumns: ["id"];
+          },
+          {
+            foreignKeyName: "exam_submissions_student_id_fkey";
+            columns: ["student_id"];
+            isOneToOne: false;
+            referencedRelation: "profiles";
+            referencedColumns: ["id"];
+          },
+        ];
+      };
+      mock_exams: {
+        Row: {
+          close_at: string | null;
+          created_at: string;
+          created_by: string | null;
+          duration_minutes: number;
+          enable_proctoring: boolean;
+          grade: number;
+          id: string;
+          max_attempts: number | null;
+          open_at: string | null;
+          published_at: string | null;
+          scoring_config: NonNullable<Json>;
+          source_filename: string | null;
+          status: string;
+          title: string;
+          updated_at: string;
+        };
+        Insert: {
+          close_at?: string | null;
+          created_at?: string;
+          created_by?: string | null;
+          duration_minutes?: number;
+          enable_proctoring?: boolean;
+          grade: number;
+          id?: string;
+          max_attempts?: number | null;
+          open_at?: string | null;
+          published_at?: string | null;
+          scoring_config?: NonNullable<Json>;
+          source_filename?: string | null;
+          status?: string;
+          title: string;
+          updated_at?: string;
+        };
+        Update: {
+          close_at?: string | null;
+          created_at?: string;
+          created_by?: string | null;
+          duration_minutes?: number;
+          enable_proctoring?: boolean;
+          grade?: number;
+          id?: string;
+          max_attempts?: number | null;
+          open_at?: string | null;
+          published_at?: string | null;
+          scoring_config?: NonNullable<Json>;
+          source_filename?: string | null;
+          status?: string;
+          title?: string;
+          updated_at?: string;
+        };
+        Relationships: [
+          {
+            foreignKeyName: "mock_exams_created_by_fkey";
+            columns: ["created_by"];
+            isOneToOne: false;
+            referencedRelation: "profiles";
+            referencedColumns: ["id"];
+          },
+        ];
+      };
+      profiles: {
+        Row: {
+          class_id: string | null;
+          created_at: string;
+          full_name: string;
+          id: string;
+          is_locked: boolean;
+          role: string;
+          username: string | null;
+        };
+        Insert: {
+          class_id?: string | null;
+          created_at?: string;
+          full_name: string;
+          id: string;
+          is_locked?: boolean;
+          role: string;
+          username?: string | null;
+        };
+        Update: {
+          class_id?: string | null;
+          created_at?: string;
+          full_name?: string;
+          id?: string;
+          is_locked?: boolean;
+          role?: string;
+          username?: string | null;
+        };
+        Relationships: [
+          {
+            foreignKeyName: "profiles_class_id_fkey";
+            columns: ["class_id"];
+            isOneToOne: false;
+            referencedRelation: "classes";
+            referencedColumns: ["id"];
+          },
+        ];
+      };
+    };
+    Views: {
+      [_ in never]: never;
+    };
+    Functions: {
+      [_ in never]: never;
+    };
+    Enums: {
+      [_ in never]: never;
+    };
+    CompositeTypes: {
+      [_ in never]: never;
+    };
+  };
+};
+
+// =============================================================================
+// Shared Domain Types (Locked contract for Milestones 2–4 /swarm lanes)
+// =============================================================================
+
+export type UserRole = "teacher" | "student";
+export type GradeLevel = 10 | 11 | 12;
+export type ExamStatus = "draft" | "published" | "closed";
+export type QuestionPartType = "mcq" | "true_false" | "short_answer" | "essay";
+export type DifficultyLevel = "B" | "H" | "V";
+export type SubmissionStatus = "pending_essay" | "graded";
+
+export interface ScoringConfig {
+  mcq_points_per_question?: number;
+  true_false_points_per_question?: number;
+  short_answer_points_per_question?: number;
+  essay_total_points?: number;
+  total_points?: number;
+}
+
+export interface McqOptions {
+  A: string;
+  B: string;
+  C: string;
+  D: string;
+}
+
+export interface TrueFalseOption {
+  id: "a" | "b" | "c" | "d";
+  text: string;
+  answer: boolean;
+}
+
+export type StudentSafeTrueFalseOption = Omit<TrueFalseOption, "answer">;
+
+export interface EssayGradeDraft {
+  suggestedScore: number;
+  feedback: string;
+  stepNotes?: string[];
+  model?: string;
+  generatedAt?: string;
+}
+
+export interface EssayGradeItem {
+  score: number;
+  feedback: string;
+  aiDraft?: EssayGradeDraft;
+}
+
+export interface FocusLogItem {
+  leftAt: string;
+  returnedAt: string;
+  awaySeconds: number;
+}
+
+export type ClassRow = Database["public"]["Tables"]["classes"]["Row"];
+export type ProfileRow = Database["public"]["Tables"]["profiles"]["Row"];
+export type MockExamRow = Database["public"]["Tables"]["mock_exams"]["Row"];
+export type ExamQuestionRow = Database["public"]["Tables"]["exam_questions"]["Row"];
+export type ExamSubmissionRow = Database["public"]["Tables"]["exam_submissions"]["Row"];
+export type EssayImageRow = Database["public"]["Tables"]["essay_images"]["Row"];
+
+/**
+ * Payload câu hỏi an toàn trả cho học sinh đang làm bài.
+ * Tuyệt đối KHÔNG chứa correct_answer, raw_solution, solution_steps, hay đáp án true/false.
+ */
+export type StudentSafeQuestion = Omit<
+  ExamQuestionRow,
+  "correct_answer" | "raw_solution" | "solution_steps" | "options"
+> & {
+  options: McqOptions | StudentSafeTrueFalseOption[] | null;
+};
+
+export type Tables<T extends keyof Database["public"]["Tables"]> =
+  Database["public"]["Tables"][T]["Row"];
+export type TablesInsert<T extends keyof Database["public"]["Tables"]> =
+  Database["public"]["Tables"][T]["Insert"];
+export type TablesUpdate<T extends keyof Database["public"]["Tables"]> =
+  Database["public"]["Tables"][T]["Update"];

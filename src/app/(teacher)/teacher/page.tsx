@@ -1,0 +1,156 @@
+import Link from "next/link";
+import {
+  ArrowRight,
+  ClipboardCheck,
+  FileText,
+  HardDrive,
+  Users,
+} from "lucide-react";
+import { createClient } from "@/lib/supabase/server";
+
+const ONE_GB_BYTES = 1024 * 1024 * 1024;
+
+function formatBytes(bytes: number) {
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+  return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
+}
+
+export default async function TeacherDashboardPage() {
+  const supabase = await createClient();
+
+  const [
+    { count: classCount },
+    { count: studentCount },
+    { count: examCount },
+    { count: pendingCount },
+    { data: storageRows },
+  ] = await Promise.all([
+    supabase.from("classes").select("*", { count: "exact", head: true }),
+    supabase
+      .from("profiles")
+      .select("*", { count: "exact", head: true })
+      .eq("role", "student"),
+    supabase.from("mock_exams").select("*", { count: "exact", head: true }),
+    supabase
+      .from("exam_submissions")
+      .select("*", { count: "exact", head: true })
+      .eq("status", "pending_essay"),
+    supabase.from("essay_images").select("file_size_bytes"),
+  ]);
+
+  const usedBytes = (storageRows ?? []).reduce(
+    (sum, row) => sum + (row.file_size_bytes ?? 0),
+    0,
+  );
+  const usagePercent = Math.min(100, (usedBytes / ONE_GB_BYTES) * 100);
+
+  const stats = [
+    {
+      label: "Lớp / Học sinh",
+      value: `${classCount ?? 0} / ${studentCount ?? 0}`,
+      icon: Users,
+      tone: "text-primary bg-muted",
+    },
+    {
+      label: "Đề thi thử",
+      value: String(examCount ?? 0),
+      icon: FileText,
+      tone: "text-secondary bg-sky-50",
+    },
+    {
+      label: "Bài chờ chấm tự luận",
+      value: String(pendingCount ?? 0),
+      icon: ClipboardCheck,
+      tone: "text-warning bg-warning-soft",
+    },
+    {
+      label: "Dung lượng ảnh / 1 GB",
+      value: formatBytes(usedBytes),
+      sub: `${usagePercent.toFixed(1)}% hạn mức miễn phí`,
+      icon: HardDrive,
+      tone: "text-success bg-success-soft",
+    },
+  ];
+
+  return (
+    <div className="space-y-6">
+      <div className="flex flex-col gap-1">
+        <h1 className="text-2xl font-bold tracking-tight text-foreground">
+          Tổng quan
+        </h1>
+        <p className="text-sm text-muted-foreground">
+          Hệ thống quản lý lớp học và thi thử Toán THPT — TTTH Education v2.0.
+        </p>
+      </div>
+
+      {/* Stats Grid */}
+      <section className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
+        {stats.map((stat) => {
+          const Icon = stat.icon;
+          return (
+            <div
+              key={stat.label}
+              className="rounded-xl border border-border bg-card p-5"
+            >
+              <div className="flex items-center justify-between">
+                <p className="text-xs font-medium text-muted-foreground">
+                  {stat.label}
+                </p>
+                <span className={`rounded-lg p-2 ${stat.tone}`}>
+                  <Icon className="h-4 w-4" aria-hidden="true" />
+                </span>
+              </div>
+              <p className="mt-3 font-mono text-2xl font-semibold tabular-nums text-foreground">
+                {stat.value}
+              </p>
+              {stat.sub && (
+                <p className="mt-1 text-xs text-muted-foreground">{stat.sub}</p>
+              )}
+            </div>
+          );
+        })}
+      </section>
+
+      {/* Quick Actions for the 2 v2.0 Modules */}
+      <section className="grid grid-cols-1 gap-4 md:grid-cols-2">
+        <Link
+          href="/teacher/students"
+          className="group flex items-center justify-between rounded-xl border border-border bg-card p-6 transition-colors hover:border-secondary"
+        >
+          <div className="space-y-1">
+            <h2 className="text-base font-semibold text-foreground">
+              Quản lý Học sinh
+            </h2>
+            <p className="text-sm text-muted-foreground">
+              Quản lý lớp khối 10–12, thêm hàng loạt từ Excel và xuất tài khoản.
+            </p>
+          </div>
+          <ArrowRight
+            className="h-5 w-5 shrink-0 text-muted-foreground transition-transform group-hover:translate-x-0.5 group-hover:text-secondary"
+            aria-hidden="true"
+          />
+        </Link>
+
+        <Link
+          href="/teacher/exams"
+          className="group flex items-center justify-between rounded-xl border border-border bg-card p-6 transition-colors hover:border-secondary"
+        >
+          <div className="space-y-1">
+            <h2 className="text-base font-semibold text-foreground">
+              Quản lí đề thi thử
+            </h2>
+            <p className="text-sm text-muted-foreground">
+              Tải đề .tex 4 phần, AI phân loại 79 bài, chấm tự luận &amp; thống
+              kê phổ điểm.
+            </p>
+          </div>
+          <ArrowRight
+            className="h-5 w-5 shrink-0 text-muted-foreground transition-transform group-hover:translate-x-0.5 group-hover:text-secondary"
+            aria-hidden="true"
+          />
+        </Link>
+      </section>
+    </div>
+  );
+}

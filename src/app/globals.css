@@ -1,0 +1,95 @@
+@import "tailwindcss";
+
+@theme inline {
+  --color-background: #f8fafc;
+  --color-card: #ffffff;
+  --color-foreground: #0f172a;
+  --color-muted: #e9eef5;
+  --color-muted-foreground: #475569;
+  --color-border: #cbd5e1;
+
+  --color-primary: #1e3a5f;
+  --color-primary-hover: #162d4a;
+  --color-on-primary: #ffffff;
+
+  --color-secondary: #0284c7;
+  --color-on-secondary: #ffffff;
+
+  --color-ring: #0284c7;
+
+  --color-success: #0f766e;
+  --color-success-soft: #f0fdfa;
+  --color-warning: #b45309;
+  --color-warning-soft: #fffbeb;
+  --color-destructive: #dc2626;
+  --color-destructive-soft: #fef2f2;
+
+  --font-sans: var(--font-be-vietnam-pro), "Noto Sans", system-ui, sans-serif;
+  --font-mono: var(--font-jetbrains-mono), ui-monospace, SFMono-Regular, monospace;
+}
+
+@layer base {
+  html,
+  body {
+    background-color: var(--color-background);
+    color: var(--color-foreground);
+    font-family: var(--font-sans);
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+  }
+
+  button,
+  a,
+  select,
+  [role="button"] {
+    cursor: pointer;
+  }
+
+  :focus-visible {
+    outline: 2px solid var(--color-ring);
+    outline-offset: 2px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+}
+
+/* ============================================================================
+ * KaTeX & HTML Table Guardrails
+ * KHÔNG áp white-space: normal, word-break, overflow-wrap vào các thẻ nội bộ
+ * KaTeX (.katex, .katex .sqrt, .katex .mfrac, .katex .vlist-t, .katex .rlap).
+ * ============================================================================ */
+.math-display-scroll {
+  display: block;
+  max-width: 100%;
+  overflow-x: auto;
+  overflow-y: hidden;
+  padding-block: 0.25rem;
+}
+
+.exam-table {
+  width: 100%;
+  margin-block: 0.75rem;
+  border-collapse: collapse;
+  font-size: 0.9375rem;
+}
+
+.exam-table th,
+.exam-table td {
+  border: 1px solid var(--color-border);
+  padding: 0.5rem 0.75rem;
+  text-align: center;
+}
+
+.exam-table th {
+  background-color: var(--color-muted);
+  font-weight: 600;
+}

@@ -1,0 +1,116 @@
+# QUY UOC MA ID (6 KY TU): [Khoi][Phan mon][Chuong][Bai 2 so][Muc do]
+# - Khoi: 0 (Lop 10), 1 (Lop 11), 2 (Lop 12)
+# - Phan mon: D (Dai so & Giai tich), H (Hinh hoc), X (Thong ke & Xac suat)
+# - Chuong: 1..9
+# - Bai: 01..33
+# - Muc do (ghep vao cuoi ma tien to): B (Biet), H (Hieu), V (Van dung)
+# Vi du: 2D101B = Khoi 12 - Dai so - Chuong 1 - Bai 01 - Muc do Biet
+
+KHOI 10
+  Chuong I. Menh de va tap hop
+    [0D101] Bai 1. Menh de
+    [0D102] Bai 2. Tap hop va cac phep toan tren tap hop
+  Chuong II. Bat phuong trinh va he bat phuong trinh bac nhat hai an
+    [0D203] Bai 3. Bat phuong trinh bac nhat hai an
+    [0D204] Bai 4. He bat phuong trinh bac nhat hai an
+  Chuong III. He thuc luong trong tam giac
+    [0H305] Bai 5. Gia tri luong giac cua mot goc tu 0 do den 180 do
+    [0H306] Bai 6. He thuc luong trong tam giac
+  Chuong IV. Vecto
+    [0H407] Bai 7. Cac khai niem mo dau
+    [0H408] Bai 8. Tong va hieu cua hai vecto
+    [0H409] Bai 9. Tich cua mot vecto voi mot so
+    [0H410] Bai 10. Vecto trong mat phang toa do
+    [0H411] Bai 11. Tich vo huong cua hai vecto
+  Chuong V. Cac so dac trung cua mau so lieu khong ghep nhom
+    [0X512] Bai 12. So gan dung va sai so
+    [0X513] Bai 13. Cac so dac trung do xu the trung tam
+    [0X514] Bai 14. Cac so dac trung do do phan tan
+  Chuong VI. Ham so, do thi va ung dung
+    [0D615] Bai 15. Ham so
+    [0D616] Bai 16. Ham so bac hai
+    [0D617] Bai 17. Dau cua tam thuc bac hai
+    [0D618] Bai 18. Phuong trinh quy ve phuong trinh bac hai
+  Chuong VII. Phuong phap toa do trong mat phang
+    [0H719] Bai 19. Phuong trinh duong thang
+    [0H720] Bai 20. Vi tri tuong doi giua hai duong thang. Goc va khoang cach
+    [0H721] Bai 21. Duong tron trong mat phang toa do
+    [0H722] Bai 22. Ba duong conic
+  Chuong VIII. Dai so to hop
+    [0D823] Bai 23. Quy tac dem
+    [0D824] Bai 24. Hoan vi, chinh hop va to hop
+    [0D825] Bai 25. Nhi thuc Newton
+  Chuong IX. Tinh xac suat theo dinh nghia co dien
+    [0X926] Bai 26. Bien co va dinh nghia co dien cua xac suat
+    [0X927] Bai 27. Thuc hanh tinh xac suat theo dinh nghia co dien
+
+KHOI 11
+  Chuong I. Ham so luong giac va phuong trinh luong giac
+    [1D101] Bai 1. Gia tri luong giac cua goc luong giac
+    [1D102] Bai 2. Cong thuc luong giac
+    [1D103] Bai 3. Ham so luong giac
+    [1D104] Bai 4. Phuong trinh luong giac co ban
+  Chuong II. Day so. Cap so cong va cap so nhan
+    [1D205] Bai 5. Day so
+    [1D206] Bai 6. Cap so cong
+    [1D207] Bai 7. Cap so nhan
+  Chuong III. Cac so dac trung do xu the trung tam cua mau so lieu ghep nhom
+    [1X308] Bai 8. Mau so lieu ghep nhom
+    [1X309] Bai 9. Cac so dac trung do xu the trung tam
+  Chuong IV. Quan he song song trong khong gian
+    [1H410] Bai 10. Duong thang va mat phang trong khong gian
+    [1H411] Bai 11. Hai duong thang song song
+    [1H412] Bai 12. Duong thang va mat phang song song
+    [1H413] Bai 13. Hai mat phang song song
+    [1H414] Bai 14. Phep chieu song song
+  Chuong V. Gioi han. Ham so lien tuc
+    [1D515] Bai 15. Gioi han cua day so
+    [1D516] Bai 16. Gioi han cua ham so
+    [1D517] Bai 17. Ham so lien tuc
+  Chuong VI. Ham so mu va ham so logarit
+    [1D618] Bai 18. Luy thua voi so mu thuc
+    [1D619] Bai 19. Logarit
+    [1D620] Bai 20. Ham so mu va ham so logarit
+    [1D621] Bai 21. Phuong trinh, bat phuong trinh mu va logarit
+  Chuong VII. Quan he vuong goc trong khong gian
+    [1H722] Bai 22. Hai duong thang vuong goc
+    [1H723] Bai 23. Duong thang vuong goc voi mat phang
+    [1H724] Bai 24. Phep chieu vuong goc. Goc giua duong thang va mat phang
+    [1H725] Bai 25. Hai mat phang vuong goc
+    [1H726] Bai 26. Khoang cach
+    [1H727] Bai 27. The tich
+  Chuong VIII. Cac quy tac tinh xac suat
+    [1X828] Bai 28. Bien co hop, bien co giao, bien co doc lap
+    [1X829] Bai 29. Cong thuc cong xac suat
+    [1X830] Bai 30. Cong thuc nhan xac suat cho hai bien co doc lap
+  Chuong IX. Dao ham
+    [1D931] Bai 31. Dinh nghia va y nghia cua dao ham
+    [1D932] Bai 32. Cac quy tac tinh dao ham
+    [1D933] Bai 33. Dao ham cap hai
+
+KHOI 12
+  Chuong I. Ung dung dao ham de khao sat va ve do thi ham so
+    [2D101] Bai 1. Tinh don dieu va cuc tri cua ham so
+    [2D102] Bai 2. Gia tri lon nhat va gia tri nho nhat cua ham so
+    [2D103] Bai 3. Duong tiem can cua do thi ham so
+    [2D104] Bai 4. Khao sat su bien thien va ve do thi cua ham so
+    [2D105] Bai 5. Ung dung dao ham de giai quyet mot so van de lien quan den thuc tien
+  Chuong II. Vecto va he truc toa do trong khong gian
+    [2H206] Bai 6. Vecto trong khong gian
+    [2H207] Bai 7. He truc toa do trong khong gian
+    [2H208] Bai 8. Bieu thuc toa do cua cac phep toan vecto
+  Chuong III. Cac so dac trung do muc do phan tan cua mau so lieu ghep nhom
+    [2X309] Bai 9. Khoang bien thien va khoang tu phan vi
+    [2X310] Bai 10. Phuong sai va do lech chuan
+  Chuong IV. Nguyen ham va tich phan
+    [2D411] Bai 11. Nguyen ham
+    [2D412] Bai 12. Tich phan
+    [2D413] Bai 13. Ung dung hinh hoc cua tich phan
+  Chuong V. Phuong phap toa do trong khong gian
+    [2H514] Bai 14. Phuong trinh mat phang
+    [2H515] Bai 15. Phuong trinh duong thang trong khong gian
+    [2H516] Bai 16. Cong thuc tinh goc trong khong gian
+    [2H517] Bai 17. Phuong trinh mat cau
+  Chuong VI. Xac suat co dieu kien
+    [2X618] Bai 18. Xac suat co dieu kien
+    [2X619] Bai 19. Cong thuc xac suat toan phan va cong thuc Bayes
