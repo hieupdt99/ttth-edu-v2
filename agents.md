@@ -5,7 +5,7 @@ Tài liệu quy tắc chung cho **Coordinator, Workers và Verifier** trong Goog
 ## 1. Kiến trúc & Phạm vi v2.0
 
 * **Tech Stack:** Next.js (App Router, TypeScript strict) + Tailwind CSS + **Supabase** (PostgreSQL, Auth, Storage, RLS) + KaTeX + `@google/genai` + `xlsx`.
-* **Thương hiệu:** TTTH Education (Bản Dạy thêm — GV Phạm Đoàn Trung Hiếu), Light Mode sạch (**Phương án A — Academic Slate Navy**): Primary `#1E3A5F`, Secondary `#0284C7`, nền `#F8FAFC`, surface `#FFFFFF`, chữ `#0F172A`, font `Be Vietnam Pro` & `JetBrains Mono` (`tabular-nums`). Nguồn chân lý UI: `design-system/ttth-education/MASTER.md`.
+* **Thương hiệu:** TTTH Education (Bản Dạy thêm — GV Phạm Đoàn Trung Hiếu), Light Mode sạch (**Paper & Royal Blue + IBM Plex Sans**): Primary `#1D4ED8`, Primary Soft `#EFF6FF`, Secondary `#0EA5E9`, nền `#FAF9F6`, muted `#F2EFE9`, border `#E5E2D9`, surface `#FFFFFF`, chữ `#1C1917`, font `IBM Plex Sans` & `IBM Plex Mono` (`tabular-nums`). Nguồn chân lý UI: `design-system/ttth-education/MASTER.md`.
 * **Phạm vi v2.0 (chỉ 2 phân hệ cốt lõi):**
   1. Quản lý Lớp & Học sinh (đơn lẻ + thêm hàng loạt Excel/dán nhanh + xuất tài khoản).
   2. Quản lý & Thi thử Đề thi thử 4 dạng (`mcq`, `true_false`, `short_answer`, `essay` nộp ảnh lên Supabase Storage + AI phân loại 79 bài + AI cắt ảnh & gợi ý chấm nháp + thống kê phổ điểm & xuất Excel).
@@ -32,8 +32,8 @@ Khi chạy `/swarm`, mọi worker chỉ được sửa đúng thư mục mình s
    * API tải đề đang làm cho HS **tuyệt đối không trả `correct_answer` hay `solution_steps`**.
    * Tạo HS hàng loạt chạy phía server bằng `supabase.auth.admin.createUser` (`SUPABASE_SERVICE_ROLE_KEY`), không làm đăng xuất GV.
    * Mọi API quản trị và AI phải xác thực `role = 'teacher'` + bật RLS toàn bộ bảng.
-4. **Trải nghiệm UI/UX (`ui-ux-pro-max` — Phương án A):**
-   * Bám sát token màu/font/spacing trong `design-system/ttth-education/MASTER.md` (`#1E3A5F`, `#0284C7`, `#F8FAFC`, `Be Vietnam Pro`, `JetBrains Mono` với `tabular-nums` cho đồng hồ/điểm/mã 6 ký tự).
+4. **Trải nghiệm UI/UX (`ui-ux-pro-max` — Paper & Royal Blue):**
+   * Bám sát token màu/font/spacing trong `design-system/ttth-education/MASTER.md` (`#1D4ED8`, `#0EA5E9`, `#FAF9F6`, `IBM Plex Sans`, `IBM Plex Mono` với `tabular-nums` cho đồng hồ/điểm/mã 6 ký tự).
    * Đặt `public/logo.png` trên nền trắng `#FFFFFF`; chỉ dùng icon SVG `lucide-react`, không dùng emoji làm icon UI.
    * **Không dùng `sticky`** cho thanh công cụ lớn ở trình biên tập/duyệt đề.
    * Danh sách đề đã xuất bản (GV): **lưới thẻ 2 cột**, thanh 3 tab trên **1 hàng ngang** dưới tiêu đề `"Quản lí đề thi thử"`, không để chú thích dài dư thừa.

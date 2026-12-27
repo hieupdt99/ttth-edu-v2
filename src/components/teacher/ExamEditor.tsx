@@ -2,8 +2,10 @@
 
 import { useCallback, useEffect, useMemo, useState } from "react";
 import Link from "next/link";
+import { useRouter } from "next/navigation";
 import {
   AlertCircle,
+  ArrowUp,
   BarChart3,
   CheckCircle2,
   Code2,
@@ -17,6 +19,9 @@ import {
   Sparkles,
   X,
 } from "lucide-react";
+import { useToast } from "@/components/ui/ToastProvider";
+import { useModalBehavior } from "@/components/ui/useModalBehavior";
+import { ConfirmDeleteModal } from "./ConfirmDeleteModal";
 import {
   detectMissingImage,
   extractRawExBlocks,
@@ -129,12 +134,20 @@ function mapRawQuestion(q: RawExamQuestion): QuestionEditable {
 }
 
 export function ExamEditor({ examId }: ExamEditorProps) {
+  const router = useRouter();
+  const { toast } = useToast();
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [isDirty, setIsDirty] = useState(false);
   const [lastSavedAt, setLastSavedAt] = useState<string | null>(null);
   const [showSettings, setShowSettings] = useState(false);
   const [activeFilter, setActiveFilter] = useState<FilterKey>("all");
+  const [showScrollTop, setShowScrollTop] = useState(false);
+  const [leaveConfirmOpen, setLeaveConfirmOpen] = useState(false);
+  const [deleteQuestionTarget, setDeleteQuestionTarget] = useState<{
+    localId: string;
+    index: number;
+  } | null>(null);
 
   const [batchAiBusy, setBatchAiBusy] = useState(false);
   const [batchAiProgress, setBatchAiProgress] = useState<{
@@ -232,6 +245,30 @@ export function ExamEditor({ examId }: ExamEditorProps) {
   useEffect(() => {
     void loadExam();
   }, [loadExam]);
+
+  useModalBehavior(fullTexModalOpen, () => setFullTexModalOpen(false));
+  useModalBehavior(Boolean(viewTexTarget), () => setViewTexTarget(null));
+
+  // Warn before closing tab with unsaved edits
+  useEffect(() => {
+    if (!isDirty) return;
+    const handleBeforeUnload = (e: BeforeUnloadEvent) => {
+      e.preventDefault();
+      e.returnValue = "";
+    };
+    window.addEventListener("beforeunload", handleBeforeUnload);
+    return () => window.removeEventListener("beforeunload", handleBeforeUnload);
+  }, [isDirty]);
+
+  // Show compact scroll-to-top button when scrolled past 500px
+  useEffect(() => {
+    const handleScroll = () => {
+      setShowScrollTop(window.scrollY > 500);
+    };
+    handleScroll();
+    window.addEventListener("scroll", handleScroll, { passive: true });
+    return () => window.removeEventListener("scroll", handleScroll);
+  }, []);
 
   const rawExBlocks = useMemo(
     () => (sourceTex ? extractRawExBlocks(sourceTex) : []),
@@ -343,7 +380,9 @@ export function ExamEditor({ examId }: ExamEditorProps) {
         error?: string;
       };
       if (!res.ok) {
-        setError(data.error || "Không thể lưu đề thi.");
+        const msg = data.error || "Không thể lưu đề thi.";
+        setError(msg);
+        toast.error(msg);
         return;
       }
       if (data.exam) {
@@ -356,18 +395,43 @@ export function ExamEditor({ examId }: ExamEditorProps) {
         setQuestions(data.questions.map(mapRawQuestion));
       }
       setIsDirty(false);
-      setNotice(
+      const savedMsg =
         targetStatus === "published"
           ? "Đã xuất bản đề thi thành công."
           : targetStatus === "closed"
             ? "Đã đóng đề thi."
-            : "Đã lưu nháp đề thi thành công.",
-      );
+            : "Đã lưu nháp đề thi thành công.";
+      setNotice(savedMsg);
+      toast.success(savedMsg);
     } catch {
-      setError("Lỗi mạng khi lưu đề thi.");
+      const msg = "Lỗi mạng khi lưu đề thi.";
+      setError(msg);
+      toast.error(msg);
     } finally {
       setSaving(false);
     }
+  }
+
+  // Keyboard shortcut: Ctrl/Cmd + S saves draft
+  useEffect(() => {
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "s") {
+        e.preventDefault();
+        if (!saving && !loading) {
+          void handleSave();
+        }
+      }
+    };
+    window.addEventListener("keydown", handleKeyDown);
+    return () => window.removeEventListener("keydown", handleKeyDown);
+  });
+
+  function handleCloseClick() {
+    if (isDirty) {
+      setLeaveConfirmOpen(true);
+      return;
+    }
+    router.push("/teacher/exams");
   }
 
   async function handleUploadImage(localId: string, file: File) {
@@ -400,6 +464,7 @@ export function ExamEditor({ examId }: ExamEditorProps) {
       );
       setIsDirty(true);
       setNotice("Đã nén WebP & tải ảnh minh họa lên exam-assets.");
+      toast.success("Đã tải ảnh minh họa câu hỏi lên.");
     } catch (err) {
       setError(
         err instanceof Error
@@ -798,6 +863,7 @@ export function ExamEditor({ examId }: ExamEditorProps) {
     setNotice(
       `Đã phân tích lại ${updated.length} câu từ mã .tex gốc. Bấm "Lưu nháp" để ghi nhận thay đổi.`,
     );
+    toast.success(`Đã phân tích lại ${updated.length} câu từ mã .tex gốc.`);
   }
 
   function handleViewQuestionTex(q: QuestionEditable, idx: number) {
@@ -923,17 +989,19 @@ export function ExamEditor({ examId }: ExamEditorProps) {
                 <span>Thống kê</span>
               </Link>
             )}
-            <Link
-              href="/teacher/exams"
+            <button
+              type="button"
+              onClick={handleCloseClick}
               className="inline-flex items-center rounded-lg border border-border bg-card px-4 py-2 text-xs font-semibold text-foreground hover:bg-muted"
             >
               Đóng
-            </Link>
+            </button>
             <button
               type="button"
               disabled={saving}
               onClick={() => void handleSave()}
-              className="inline-flex items-center gap-1.5 rounded-lg border border-secondary bg-card px-4 py-2 text-xs font-semibold text-secondary transition-colors hover:bg-sky-50 disabled:opacity-60"
+              title="Lưu nháp (Ctrl+S)"
+              className="inline-flex items-center gap-1.5 rounded-lg border border-secondary bg-card px-4 py-2 text-xs font-semibold text-secondary transition-colors hover:bg-primary-soft disabled:opacity-60"
             >
               {saving ? (
                 <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
@@ -1137,7 +1205,7 @@ export function ExamEditor({ examId }: ExamEditorProps) {
             <button
               type="button"
               onClick={handleOpenFullTexModal}
-              className="inline-flex items-center gap-1.5 rounded-lg border border-secondary/50 bg-card px-3 py-1.5 text-xs font-semibold text-secondary hover:bg-sky-50"
+              className="inline-flex items-center gap-1.5 rounded-lg border border-secondary/50 bg-card px-3 py-1.5 text-xs font-semibold text-secondary hover:bg-primary-soft"
             >
               <Code2 className="h-3.5 w-3.5" aria-hidden="true" />
               <span>Sửa toàn bộ mã .tex gốc</span>
@@ -1240,12 +1308,12 @@ export function ExamEditor({ examId }: ExamEditorProps) {
                 );
                 setIsDirty(true);
               }}
-              onDelete={() => {
-                setQuestions((prev) =>
-                  prev.filter((item) => item.localId !== q.localId),
-                );
-                setIsDirty(true);
-              }}
+              onDelete={() =>
+                setDeleteQuestionTarget({
+                  localId: q.localId,
+                  index: originalIndex,
+                })
+              }
               onAiClassify={() => void handleAiClassifySingle(q)}
               onAiSplit={() => void handleAiSplitSingle(q)}
               onUploadImage={(file) => void handleUploadImage(q.localId, file)}
@@ -1273,6 +1341,70 @@ export function ExamEditor({ examId }: ExamEditorProps) {
           </button>
         ))}
       </div>
+
+      {/* Bottom Save / Publish Action Bar (NON-STICKY) */}
+      <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-border bg-card px-5 py-3.5">
+        <div className="text-xs">
+          {isDirty ? (
+            <span className="font-semibold text-warning">
+              Có thay đổi chưa lưu — hãy bấm Lưu nháp trước khi rời trang.
+            </span>
+          ) : savedTimeLabel ? (
+            <span className="font-medium text-success">
+              Đã lưu nháp lúc {savedTimeLabel}
+            </span>
+          ) : (
+            <span className="text-muted-foreground">
+              Tổng cộng {counts.total} câu hỏi
+            </span>
+          )}
+        </div>
+        <div className="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            onClick={handleCloseClick}
+            className="inline-flex min-h-[38px] items-center rounded-lg border border-border bg-card px-4 py-2 text-xs font-semibold text-foreground hover:bg-muted"
+          >
+            Đóng
+          </button>
+          <button
+            type="button"
+            disabled={saving}
+            onClick={() => void handleSave()}
+            title="Lưu nháp (Ctrl+S)"
+            className="inline-flex min-h-[38px] items-center gap-1.5 rounded-lg border border-secondary bg-card px-4 py-2 text-xs font-semibold text-secondary transition-colors hover:bg-primary-soft disabled:opacity-60"
+          >
+            {saving ? (
+              <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
+            ) : (
+              <Save className="h-3.5 w-3.5" aria-hidden="true" />
+            )}
+            <span>Lưu nháp</span>
+          </button>
+          <button
+            type="button"
+            disabled={saving}
+            onClick={() => void handleSave("published")}
+            className="inline-flex min-h-[38px] items-center gap-1.5 rounded-lg bg-primary px-4 py-2 text-xs font-semibold text-on-primary transition-colors hover:bg-primary-hover disabled:opacity-60"
+          >
+            <Send className="h-3.5 w-3.5" aria-hidden="true" />
+            <span>Xuất bản đề thi</span>
+          </button>
+        </div>
+      </div>
+
+      {/* Compact scroll-to-top button (not a toolbar) */}
+      {showScrollTop && (
+        <button
+          type="button"
+          onClick={() => window.scrollTo({ top: 0, behavior: "smooth" })}
+          aria-label="Cuộn lên đầu trang"
+          title="Lên đầu trang"
+          className="fixed right-6 bottom-6 z-30 inline-flex h-11 w-11 items-center justify-center rounded-full border border-border bg-card text-primary shadow-md transition-colors hover:bg-muted"
+        >
+          <ArrowUp className="h-5 w-5" aria-hidden="true" />
+        </button>
+      )}
 
       {/* Modal: Sửa toàn bộ mã .tex gốc */}
       {fullTexModalOpen && (
@@ -1361,8 +1493,9 @@ export function ExamEditor({ examId }: ExamEditorProps) {
                 onClick={() => {
                   void navigator.clipboard?.writeText(viewTexTarget.content);
                   setNotice("Đã sao chép mã TeX vào Clipboard.");
+                  toast.success("Đã sao chép mã TeX vào Clipboard.");
                 }}
-                className="inline-flex items-center gap-1.5 rounded-lg border border-secondary/40 bg-sky-50 px-3.5 py-2 text-xs font-semibold text-secondary hover:bg-sky-100"
+                className="inline-flex items-center gap-1.5 rounded-lg border border-secondary/40 bg-secondary-soft px-3.5 py-2 text-xs font-semibold text-secondary hover:bg-primary-soft"
               >
                 <Copy className="h-3.5 w-3.5" aria-hidden="true" />
                 <span>Sao chép</span>
@@ -1378,6 +1511,39 @@ export function ExamEditor({ examId }: ExamEditorProps) {
           </div>
         </div>
       )}
+
+      <ConfirmDeleteModal
+        open={Boolean(deleteQuestionTarget)}
+        title={
+          deleteQuestionTarget
+            ? `Xóa Câu #${deleteQuestionTarget.index + 1}?`
+            : "Xóa câu hỏi?"
+        }
+        description="Câu hỏi sẽ bị xóa khỏi bản nháp hiện tại. Bạn vẫn cần bấm Lưu nháp để ghi nhận thay đổi lên máy chủ."
+        confirmLabel="Xóa câu hỏi"
+        onCancel={() => setDeleteQuestionTarget(null)}
+        onConfirm={() => {
+          if (!deleteQuestionTarget) return;
+          setQuestions((prev) =>
+            prev.filter((item) => item.localId !== deleteQuestionTarget.localId),
+          );
+          setIsDirty(true);
+          setDeleteQuestionTarget(null);
+          toast.info("Đã xóa câu hỏi khỏi bản nháp.");
+        }}
+      />
+
+      <ConfirmDeleteModal
+        open={leaveConfirmOpen}
+        title="Rời trang khi chưa lưu?"
+        description="Bạn có thay đổi chưa lưu trong trình duyệt đề. Nếu rời trang ngay, các thay đổi vừa sửa sẽ bị mất."
+        confirmLabel="Rời trang"
+        onCancel={() => setLeaveConfirmOpen(false)}
+        onConfirm={() => {
+          setLeaveConfirmOpen(false);
+          router.push("/teacher/exams");
+        }}
+      />
     </div>
   );
 }

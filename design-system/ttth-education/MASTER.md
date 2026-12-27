@@ -1,7 +1,7 @@
 # Design System — TTTH Education Portal v2
 
 > **Source of Truth (Global Master):** Mọi giao diện Giáo viên và Học sinh trong Mốc 1–4 bám sát tài liệu này.
-> Đề xuất khởi nguồn từ skill `ui-ux-pro-max` (*Minimalism & Swiss Academic Clarity*, kết hợp bảng màu *Research Lab / University* và cặp font *Vietnamese Friendly*), đã được duyệt theo **Phương án A**.
+> Đề xuất khởi nguồn từ skill `ui-ux-pro-max` (*Minimalism & Swiss Academic Clarity*, kết hợp bảng màu *Paper & Royal Blue* và cặp font *IBM Plex Sans + IBM Plex Mono* hỗ trợ tiếng Việt sắc nét).
 
 ## 1. Visual Direction & Principles
 
@@ -15,33 +15,36 @@
 - **Motion:** Tối giản (`150–200ms` transitions nhẹ cho hover/focus), luôn tôn trọng `prefers-reduced-motion: reduce`.
 - **Accessibility:** Tương phản văn bản tối thiểu `4.5:1`, trạng thái `:focus-visible` rõ bằng `--color-ring`, hỗ trợ điều hướng bàn phím đầy đủ, touch target tối thiểu `40–44px` trên mobile.
 
-## 2. Color Palette (Phương án A — Academic Slate Navy)
+## 2. Color Palette (Paper & Royal Blue)
 
 | Role | Hex | CSS Variable | Usage |
 | :--- | :--- | :--- | :--- |
-| **Background (Canvas)** | `#F8FAFC` | `--color-background` | Nền giấy lạnh (Cool Paper), dịu mắt hơn `#FFFFFF` thuần khi làm bài lâu |
+| **Background (Canvas)** | `#FAF9F6` | `--color-background` | Nền giấy trắng ngà ấm, dịu mắt khi làm bài lâu 60–90 phút |
 | **Card / Surface** | `#FFFFFF` | `--color-card` | Khung câu hỏi, bảng biểu, sidebar, form đăng nhập |
-| **Foreground** | `#0F172A` | `--color-foreground` | Chữ chính & công thức KaTeX (tương phản > 15:1 trên trắng) |
-| **Muted** | `#E9EEF5` | `--color-muted` | Nền phụ cho đáp án, pill trạng thái, header bảng |
-| **Muted Foreground** | `#475569` | `--color-muted-foreground` | Nhãn phụ, metadata, chú thích ngắn (tương phản > 7:1) |
-| **Border** | `#CBD5E1` | `--color-border` | Viền mảnh tách khối, viền input, đường kẻ bảng |
-| **Primary** | `#1E3A5F` | `--color-primary` | Slate Navy học thuật — nút CTA chính, tiêu đề nhấn, active nav chính |
-| **Primary Hover** | `#162D4A` | `--color-primary-hover` | Trạng thái hover cho CTA chính |
+| **Foreground** | `#1C1917` | `--color-foreground` | Chữ chính & công thức KaTeX (tương phản cao, ấm mắt) |
+| **Muted** | `#F2EFE9` | `--color-muted` | Nền phụ cho đáp án, pill trạng thái, header bảng, hover nhẹ |
+| **Muted Foreground** | `#57534E` | `--color-muted-foreground` | Nhãn phụ, metadata, chú thích ngắn (tương phản > 7:1) |
+| **Border** | `#E5E2D9` | `--color-border` | Viền mảnh tách khối, viền input, đường kẻ bảng |
+| **Primary** | `#1D4ED8` | `--color-primary` | Royal Blue học thuật — nút CTA chính, tiêu đề nhấn, active nav chính |
+| **Primary Hover** | `#1E40AF` | `--color-primary-hover` | Trạng thái hover cho CTA chính |
+| **Primary Soft** | `#EFF6FF` | `--color-primary-soft` | Nền nhẹ khi chọn đáp án, chip active, hover nhẹ nút phụ |
 | **On Primary** | `#FFFFFF` | `--color-on-primary` | Chữ/icon trên nền Primary |
-| **Secondary** | `#0284C7` | `--color-secondary` | Sky Blue nối mạch `public/logo.png` — tab active, focus ring, số câu đang chọn |
+| **Secondary** | `#0EA5E9` | `--color-secondary` | Sky Blue nối mạch `public/logo.png` — tab active, điểm nhấn, badge |
+| **Secondary Soft** | `#E0F2FE` | `--color-secondary-soft` | Nền nhẹ phụ trợ cho badge/button secondary |
 | **On Secondary** | `#FFFFFF` | `--color-on-secondary` | Chữ/icon trên nền Secondary |
-| **Ring** | `#0284C7` | `--color-ring` | Viền focus bàn phím rõ ràng |
-| **Success** | `#0F766E` | `--color-success` | Đúng, đã nộp, đã chấm xong |
-| **Success Soft** | `#F0FDFA` | `--color-success-soft` | Nền nhẹ trạng thái thành công |
-| **Warning** | `#B45309` | `--color-warning` | Chờ chấm tự luận, đánh dấu câu, cảnh báo rời màn hình |
-| **Warning Soft** | `#FFFBEB` | `--color-warning-soft` | Nền nhẹ cảnh báo |
+| **Ring** | `#1D4ED8` | `--color-ring` | Viền focus bàn phím rõ ràng |
+| **Success** | `#0F766E` | `--color-success` | Đúng, đã nộp, đang mở, đã chấm xong |
+| **Success Soft** | `#ECFDF5` | `--color-success-soft` | Nền nhẹ trạng thái thành công |
+| **Warning** | `#B45309` | `--color-warning` | Chờ chấm tự luận, đánh dấu phân vân, cảnh báo rời màn hình |
+| **Warning Soft** | `#FEF3C7` | `--color-warning-soft` | Nền nhẹ cảnh báo |
 | **Destructive** | `#DC2626` | `--color-destructive` | Sai, hết giờ, tài khoản bị khóa, nút xóa |
-| **Destructive Soft** | `#FEF2F2` | `--color-destructive-soft` | Nền nhẹ lỗi |
+| **Destructive Hover** | `#B91C1C` | `--color-destructive-hover` | Trạng thái hover cho nút xóa nguy hiểm |
+| **Destructive Soft** | `#FEE2E2` | `--color-destructive-soft` | Nền nhẹ lỗi |
 
 ## 3. Typography
 
-- **Heading & Body:** `Be Vietnam Pro` (`next/font/google`, `subsets: ['vietnamese', 'latin']`, weights `400, 500, 600, 700`), fallback `Noto Sans, system-ui, sans-serif`.
-- **Mono / Số liệu / Mã câu hỏi:** `JetBrains Mono` (`next/font/google`, `subsets: ['vietnamese', 'latin']`, weights `400, 500, 600`) kết hợp `tabular-nums` cho:
+- **Heading & Body:** `IBM Plex Sans` (`next/font/google`, `subsets: ['vietnamese', 'latin']`, weights `400, 500, 600, 700`), fallback `Noto Sans, system-ui, sans-serif`.
+- **Mono / Số liệu / Mã câu hỏi:** `IBM Plex Mono` (`next/font/google`, `subsets: ['vietnamese', 'latin']`, weights `400, 500, 600`) kết hợp `tabular-nums` cho:
   - Đồng hồ đếm ngược
   - Mã câu hỏi 6 ký tự (VD: `2D101B`)
   - Mã học sinh (`username`)
@@ -79,4 +82,4 @@
    - `.katex .vlist-t`
    - `.katex .rlap`
 3. Công thức display dài bọc trong `.math-display-scroll` (`overflow-x: auto; overflow-y: hidden;`).
-4. Bảng `<table>` HTML từ `\begin{tabular}` dùng class `.exam-table` (`my-3`, viền `#CBD5E1`, cell padding gọn, header nền `#E9EEF5`).
+4. Bảng `<table>` HTML từ `\begin{tabular}` dùng class `.exam-table` (`my-3`, viền `#E5E2D9`, cell padding gọn, header nền `#F2EFE9`).

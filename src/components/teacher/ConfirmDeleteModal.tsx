@@ -1,6 +1,7 @@
 "use client";
 
 import { AlertTriangle, Loader2, X } from "lucide-react";
+import { useModalBehavior } from "@/components/ui/useModalBehavior";
 
 interface ConfirmDeleteModalProps {
   open: boolean;
@@ -21,6 +22,8 @@ export function ConfirmDeleteModal({
   onCancel,
   onConfirm,
 }: ConfirmDeleteModalProps) {
+  useModalBehavior(open, onCancel, loading);
+
   if (!open) return null;
 
   return (
@@ -29,8 +32,12 @@ export function ConfirmDeleteModal({
       role="dialog"
       aria-modal="true"
       aria-labelledby="confirm-delete-title"
+      onClick={() => !loading && onCancel()}
     >
-      <div className="w-full max-w-md rounded-xl border border-border bg-card shadow-lg">
+      <div
+        className="w-full max-w-md rounded-xl border border-border bg-card shadow-lg"
+        onClick={(e) => e.stopPropagation()}
+      >
         <div className="flex items-start justify-between gap-3 border-b border-border px-5 py-4">
           <div className="flex items-center gap-2.5">
             <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-destructive-soft text-destructive">

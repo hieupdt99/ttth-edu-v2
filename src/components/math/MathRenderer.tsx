@@ -2,6 +2,18 @@
 
 import React, { useMemo } from "react";
 import katex from "katex";
+import { repairLatexJsonEscapes } from "@/lib/latex/repair";
+
+const KATEX_VN_MACROS: Record<string, string> = {
+  "\\tg": "\\tan",
+  "\\cotg": "\\cot",
+  "\\arctg": "\\arctan",
+  "\\arccotg": "\\operatorname{arccot}",
+  "\\R": "\\mathbb{R}",
+  "\\N": "\\mathbb{N}",
+  "\\Z": "\\mathbb{Z}",
+  "\\Q": "\\mathbb{Q}",
+};
 
 export interface MathRendererProps {
   content: string;
@@ -346,6 +358,7 @@ function renderKatexHtml(latex: string, displayMode: boolean): string {
     displayMode,
     throwOnError: false,
     strict: "ignore",
+    macros: { ...KATEX_VN_MACROS },
   });
 }
 
@@ -536,7 +549,8 @@ export function MathRenderer({ content, className }: MathRendererProps) {
   const rendered = useMemo(() => {
     if (!content) return null;
 
-    const normalized = normalizeTableBoundaries(content);
+    const repaired = repairLatexJsonEscapes(content);
+    const normalized = normalizeTableBoundaries(repaired);
     const parts = splitTopLevelTables(normalized);
     const nodes: React.ReactNode[] = [];
 

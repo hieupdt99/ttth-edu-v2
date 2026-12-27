@@ -19,6 +19,8 @@ import { runWithConcurrency } from "@/lib/async-pool";
 import type { SolutionStep } from "@/types/database";
 import type { ExamSummary } from "./types";
 import { formatDateTimeVi, fromDatetimeLocalValue } from "./format";
+import { ConfirmDeleteModal } from "./ConfirmDeleteModal";
+import { useToast } from "@/components/ui/ToastProvider";
 
 interface UploadAndDraftsTabProps {
   draftExams: ExamSummary[];
@@ -34,7 +36,9 @@ export function UploadAndDraftsTab({
   onExamDeleted,
 }: UploadAndDraftsTabProps) {
   const router = useRouter();
+  const { toast } = useToast();
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const [deleteTarget, setDeleteTarget] = useState<ExamSummary | null>(null);
 
   const [sourceFilename, setSourceFilename] = useState("");
   const [rawTexSource, setRawTexSource] = useState("");
@@ -299,14 +303,19 @@ export function UploadAndDraftsTab({
       }
       onExamUpdated(examId, data.exam ?? { status: "published" });
       setNotice("Đã xuất bản đề thi thành công.");
+      toast.success("Đã xuất bản đề thi thành công.");
     } finally {
       setBusyExamId(null);
     }
   }
 
-  async function handleDeleteDraft(exam: ExamSummary) {
-    const ok = window.confirm(`Xóa đề nháp "${exam.title}"?`);
-    if (!ok) return;
+  function handleDeleteDraft(exam: ExamSummary) {
+    setDeleteTarget(exam);
+  }
+
+  async function handleConfirmDeleteDraft() {
+    if (!deleteTarget) return;
+    const exam = deleteTarget;
     setBusyExamId(exam.id);
     setError(null);
     try {
@@ -315,11 +324,16 @@ export function UploadAndDraftsTab({
       });
       const data = (await res.json()) as { error?: string };
       if (!res.ok) {
-        setError(data.error || "Không thể xóa đề nháp.");
+        const msg = data.error || "Không thể xóa đề nháp.";
+        setError(msg);
+        toast.error(msg);
         return;
       }
       onExamDeleted(exam.id);
-      setNotice(`Đã xóa đề nháp "${exam.title}".`);
+      setDeleteTarget(null);
+      const msg = `Đã xóa đề nháp "${exam.title}".`;
+      setNotice(msg);
+      toast.success(msg);
     } finally {
       setBusyExamId(null);
     }
@@ -376,7 +390,7 @@ export function UploadAndDraftsTab({
               <span className="rounded-full bg-muted px-2.5 py-0.5 font-mono tabular-nums text-foreground">
                 Tổng: {parsed.counts.total} câu
               </span>
-              <span className="rounded-full bg-sky-50 px-2.5 py-0.5 font-mono tabular-nums text-secondary">
+              <span className="rounded-full bg-secondary-soft px-2.5 py-0.5 font-mono tabular-nums text-secondary">
                 TN: {parsed.counts.mcq}
               </span>
               <span className="rounded-full bg-success-soft px-2.5 py-0.5 font-mono tabular-nums text-success">
@@ -519,7 +533,7 @@ export function UploadAndDraftsTab({
             </div>
 
             {saving && progressText && (
-              <div className="space-y-1.5 rounded-lg border border-secondary/30 bg-sky-50/70 px-4 py-3">
+              <div className="space-y-1.5 rounded-lg border border-secondary/30 bg-primary-soft/70 px-4 py-3">
                 <div className="flex items-center justify-between gap-2 text-xs text-primary">
                   <span className="font-medium">{progressText}</span>
                   {progressRatio !== null && (
@@ -652,6 +666,19 @@ export function UploadAndDraftsTab({
           </div>
         )}
       </section>
+      <ConfirmDeleteModal
+        open={Boolean(deleteTarget)}
+        title="Xóa đề nháp?"
+        description={
+          deleteTarget
+            ? `Bạn có chắc muốn xóa đề nháp "${deleteTarget.title}"? Hành động này không thể hoàn tác.`
+            : ""
+        }
+        confirmLabel="Xóa đề nháp"
+        loading={Boolean(deleteTarget && busyExamId === deleteTarget.id)}
+        onCancel={() => setDeleteTarget(null)}
+        onConfirm={() => void handleConfirmDeleteDraft()}
+      />
     </div>
   );
 }

@@ -1,19 +1,20 @@
 import type { Metadata } from "next";
-import { Be_Vietnam_Pro, JetBrains_Mono } from "next/font/google";
+import { IBM_Plex_Mono, IBM_Plex_Sans } from "next/font/google";
 import "katex/dist/katex.min.css";
 import "./globals.css";
+import { ToastProvider } from "@/components/ui/ToastProvider";
 
-const beVietnamPro = Be_Vietnam_Pro({
+const ibmPlexSans = IBM_Plex_Sans({
   subsets: ["vietnamese", "latin"],
   weight: ["400", "500", "600", "700"],
-  variable: "--font-be-vietnam-pro",
+  variable: "--font-ibm-plex-sans",
   display: "swap",
 });
 
-const jetbrainsMono = JetBrains_Mono({
+const ibmPlexMono = IBM_Plex_Mono({
   subsets: ["vietnamese", "latin"],
   weight: ["400", "500", "600"],
-  variable: "--font-jetbrains-mono",
+  variable: "--font-ibm-plex-mono",
   display: "swap",
 });
 
@@ -31,10 +32,10 @@ export default function RootLayout({
   return (
     <html
       lang="vi"
-      className={`${beVietnamPro.variable} ${jetbrainsMono.variable}`}
+      className={`${ibmPlexSans.variable} ${ibmPlexMono.variable}`}
     >
       <body className="min-h-screen bg-background font-sans text-foreground antialiased">
-        {children}
+        <ToastProvider>{children}</ToastProvider>
       </body>
     </html>
   );

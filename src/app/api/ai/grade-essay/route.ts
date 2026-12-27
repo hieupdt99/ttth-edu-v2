@@ -5,11 +5,13 @@ import {
   normalizeSolutionSteps,
 } from "@/lib/latex/steps";
 import {
+  LATEX_JSON_ESCAPE_RULE,
   type EssayImageInput,
   loadImagePart,
   runStructuredInteraction,
   toVietnameseAiError,
 } from "@/lib/ai/gemini";
+import { repairLatexJsonEscapes } from "@/lib/latex/repair";
 
 export const runtime = "nodejs";
 export const maxDuration = 60;
@@ -44,6 +46,7 @@ const GRADE_SYSTEM_INSTRUCTION = [
   "- `suggestedScore`: số điểm đề xuất trong khoảng [0, maxPoints] (làm tròn tối đa 2 chữ số thập phân, ưu tiên bội số 0.25 nếu phù hợp).",
   "- `feedback`: nhận xét ngắn gọn, khách quan bằng tiếng Việt (chỉ rõ điểm làm đúng, lỗi sai tính toán/lập luận nếu có, hoặc ghi rõ nếu ảnh mờ khó đọc).",
   "- `stepNotes`: mảng ghi chú từng bước/ý chấm cụ thể (ví dụ: `Ý 1 (đúng): Thiết lập đúng phương trình`, `Ý 2 (sai dấu): Tính sai nghiệm ở dòng 3`). Giữ nguyên công thức LaTeX khi cần.",
+  `- ${LATEX_JSON_ESCAPE_RULE}`,
 ].join("\n");
 
 function clampScore(value: unknown, maxPoints: number): number {
@@ -191,12 +194,12 @@ export async function POST(req: NextRequest) {
     const suggestedScore = clampScore(data?.suggestedScore, maxPoints);
     const feedback =
       typeof data?.feedback === "string" && data.feedback.trim()
-        ? data.feedback.trim()
+        ? repairLatexJsonEscapes(data.feedback.trim())
         : "Đã tạo gợi ý chấm nháp, vui lòng giáo viên kiểm tra lại trực tiếp trên bài làm.";
     const stepNotes = Array.isArray(data?.stepNotes)
       ? data.stepNotes
           .filter((n): n is string => typeof n === "string")
-          .map((n) => n.trim())
+          .map((n) => repairLatexJsonEscapes(n.trim()))
           .filter(Boolean)
       : [];
 

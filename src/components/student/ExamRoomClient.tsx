@@ -8,6 +8,7 @@ import {
   ArrowLeft,
   CheckCircle2,
   Clock,
+  Flag,
   Grid2x2,
   Loader2,
   Send,
@@ -15,6 +16,7 @@ import {
   X,
 } from "lucide-react";
 import { MathRenderer } from "@/components/math/MathRenderer";
+import { useModalBehavior } from "@/components/ui/useModalBehavior";
 import { createClient } from "@/lib/supabase/client";
 import type {
   FocusLogItem,
@@ -98,6 +100,8 @@ export function ExamRoomClient({ examId }: ExamRoomClientProps) {
 
   const [startedAt, setStartedAt] = useState<string>("");
   const [answers, setAnswers] = useState<StudentAnswersMap>({});
+  const [flaggedIds, setFlaggedIds] = useState<string[]>([]);
+  const [lastDraftSavedAt, setLastDraftSavedAt] = useState<string | null>(null);
   const [essayImages, setEssayImages] = useState<
     Record<string, UploadedEssayImage[]>
   >({});
@@ -119,6 +123,13 @@ export function ExamRoomClient({ examId }: ExamRoomClientProps) {
   const [autoSubmitting, setAutoSubmitting] = useState(false);
   const [waitingUploadsOnAutoSubmit, setWaitingUploadsOnAutoSubmit] =
     useState(false);
+
+  useModalBehavior(showMobilePalette, () => setShowMobilePalette(false));
+  useModalBehavior(
+    showConfirmModal,
+    () => setShowConfirmModal(false),
+    submitting,
+  );
 
   // Refs for stable event listeners & proctoring file-picker pause
   const draftLoadedRef = useRef(false);
@@ -204,6 +215,7 @@ export function ExamRoomClient({ examId }: ExamRoomClientProps) {
         const authoritativeStartedAt =
           payload.attemptStartedAt || payload.serverNow;
         let restoredAnswers: StudentAnswersMap = {};
+        let restoredFlaggedIds: string[] = [];
         let restoredEssayImages: Record<string, UploadedEssayImage[]> = {};
         let restoredSwitches = 0;
         let restoredAway = 0;
@@ -230,6 +242,11 @@ export function ExamRoomClient({ examId }: ExamRoomClientProps) {
               }
               if (parsed.answers && typeof parsed.answers === "object") {
                 restoredAnswers = parsed.answers;
+              }
+              if (Array.isArray(parsed.flaggedQuestionIds)) {
+                restoredFlaggedIds = parsed.flaggedQuestionIds.filter(
+                  (id): id is string => typeof id === "string" && id.length > 0,
+                );
               }
               if (
                 parsed.essayImages &&
@@ -296,6 +313,7 @@ export function ExamRoomClient({ examId }: ExamRoomClientProps) {
         setExamData(payload);
         setStartedAt(authoritativeStartedAt);
         setAnswers(restoredAnswers);
+        setFlaggedIds(restoredFlaggedIds);
         setEssayImages(restoredEssayImages);
         setTabSwitchCount(restoredSwitches);
         setTotalAwaySeconds(restoredAway);
@@ -384,6 +402,7 @@ export function ExamRoomClient({ examId }: ExamRoomClientProps) {
       idempotencyKey: idempotencyKeyRef.current,
       startedAt,
       answers,
+      flaggedQuestionIds: flaggedIds,
       essayImages: essayMetaMap,
       tabSwitchCount,
       totalAwaySeconds,
@@ -392,6 +411,13 @@ export function ExamRoomClient({ examId }: ExamRoomClientProps) {
     };
     try {
       window.localStorage.setItem(draftKey, JSON.stringify(payload));
+      const savedTime = new Intl.DateTimeFormat("vi-VN", {
+        timeZone: "Asia/Ho_Chi_Minh",
+        hour: "2-digit",
+        minute: "2-digit",
+        hour12: false,
+      }).format(new Date());
+      setLastDraftSavedAt(savedTime);
     } catch {
       // Ignore quota errors
     }
@@ -400,6 +426,7 @@ export function ExamRoomClient({ examId }: ExamRoomClientProps) {
     examData,
     startedAt,
     answers,
+    flaggedIds,
     essayImages,
     tabSwitchCount,
     totalAwaySeconds,
@@ -732,6 +759,14 @@ export function ExamRoomClient({ examId }: ExamRoomClientProps) {
     [],
   );
 
+  const handleToggleFlag = useCallback((questionId: string) => {
+    setFlaggedIds((prev) =>
+      prev.includes(questionId)
+        ? prev.filter((id) => id !== questionId)
+        : [...prev, questionId],
+    );
+  }, []);
+
   const handleEssayImagesChange = useCallback(
     (
       questionId: string,
@@ -771,35 +806,44 @@ export function ExamRoomClient({ examId }: ExamRoomClientProps) {
     return groups;
   }, [examData]);
 
+  const flaggedSet = useMemo(() => new Set(flaggedIds), [flaggedIds]);
+
   const stats = useMemo(() => {
     if (!examData) {
       return {
         total: 0,
         answered: 0,
-        unansweredLabels: [] as string[],
+        unansweredItems: [] as Array<{ id: string; label: string }>,
+        flaggedItems: [] as Array<{ id: string; label: string }>,
         uploadedEssayCount: 0,
+        uploadingImageCount: 0,
         isUploadingImages: false,
         hasFailedImages: false,
       };
     }
 
     let answered = 0;
-    const unansweredLabels: string[] = [];
+    const unansweredItems: Array<{ id: string; label: string }> = [];
+    const flaggedItems: Array<{ id: string; label: string }> = [];
 
     for (const group of groupedQuestions) {
+      const prefix =
+        group.partType === "mcq"
+          ? "I"
+          : group.partType === "true_false"
+            ? "II"
+            : group.partType === "short_answer"
+              ? "III"
+              : "IV";
       for (const item of group.items) {
+        const label = `${prefix}.${item.displayNumber}`;
         if (isQuestionAnswered(item.question, answers, essayImages)) {
           answered += 1;
         } else {
-          const prefix =
-            group.partType === "mcq"
-              ? "I"
-              : group.partType === "true_false"
-                ? "II"
-                : group.partType === "short_answer"
-                  ? "III"
-                  : "IV";
-          unansweredLabels.push(`${prefix}.${item.displayNumber}`);
+          unansweredItems.push({ id: item.question.id, label });
+        }
+        if (flaggedSet.has(item.question.id)) {
+          flaggedItems.push({ id: item.question.id, label });
         }
       }
     }
@@ -808,20 +852,23 @@ export function ExamRoomClient({ examId }: ExamRoomClientProps) {
     const uploadedEssayCount = allImages.filter(
       (img) => img.status === "uploaded" && img.storagePath,
     ).length;
-    const isUploadingImages = allImages.some(
+    const uploadingImageCount = allImages.filter(
       (img) => img.status === "compressing" || img.status === "uploading",
-    );
+    ).length;
+    const isUploadingImages = uploadingImageCount > 0;
     const hasFailedImages = allImages.some((img) => img.status === "error");
 
     return {
       total: examData.questions.length,
       answered,
-      unansweredLabels,
+      unansweredItems,
+      flaggedItems,
       uploadedEssayCount,
+      uploadingImageCount,
       isUploadingImages,
       hasFailedImages,
     };
-  }, [examData, groupedQuestions, answers, essayImages]);
+  }, [examData, groupedQuestions, answers, essayImages, flaggedSet]);
 
   function scrollToQuestion(questionId: string) {
     setActiveQuestionId(questionId);
@@ -891,7 +938,34 @@ export function ExamRoomClient({ examId }: ExamRoomClientProps) {
                 </strong>{" "}
                 câu
               </span>
+              {stats.flaggedItems.length > 0 && (
+                <span className="inline-flex items-center gap-1 font-medium text-warning">
+                  <Flag className="h-3 w-3 fill-warning/30" aria-hidden="true" />
+                  <span className="font-mono tabular-nums">
+                    {stats.flaggedItems.length}
+                  </span>
+                </span>
+              )}
               <span>Lần thi #{examData.attemptNumber}</span>
+              {stats.isUploadingImages ? (
+                <span className="inline-flex items-center gap-1 font-medium text-secondary">
+                  <Loader2
+                    className="h-3 w-3 animate-spin"
+                    aria-hidden="true"
+                  />
+                  Đang tải {stats.uploadingImageCount} ảnh...
+                </span>
+              ) : lastDraftSavedAt ? (
+                <span className="inline-flex items-center gap-1 text-success">
+                  <CheckCircle2 className="h-3 w-3" aria-hidden="true" />
+                  <span>
+                    Đã lưu nháp{" "}
+                    <span className="font-mono tabular-nums">
+                      {lastDraftSavedAt}
+                    </span>
+                  </span>
+                </span>
+              ) : null}
               {examData.exam.enable_proctoring && (
                 <span
                   className={`inline-flex items-center gap-1 font-medium ${
@@ -998,6 +1072,7 @@ export function ExamRoomClient({ examId }: ExamRoomClientProps) {
               {group.items.map(({ question: q, displayNumber }) => {
                 const answered = isQuestionAnswered(q, answers, essayImages);
                 const partial = isQuestionPartiallyAnswered(q, answers);
+                const flagged = flaggedSet.has(q.id);
                 const qMcqOptions =
                   q.part_type === "mcq" &&
                   q.options &&
@@ -1014,38 +1089,56 @@ export function ExamRoomClient({ examId }: ExamRoomClientProps) {
                   <article
                     key={q.id}
                     id={`question-${q.id}`}
-                    className={`scroll-mt-32 rounded-xl border bg-card p-5 transition-colors lg:scroll-mt-24 ${
+                    className={`min-w-0 max-w-full scroll-mt-28 rounded-xl border bg-card p-4 transition-colors sm:p-5 lg:scroll-mt-24 ${
                       activeQuestionId === q.id
                         ? "border-secondary"
-                        : "border-border"
+                        : flagged
+                          ? "border-warning/60"
+                          : "border-border"
                     }`}
                   >
                     <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
-                      <div className="flex items-center gap-2">
+                      <div className="flex flex-wrap items-center gap-2">
                         <span className="inline-flex items-center rounded-md bg-primary px-2.5 py-0.5 text-xs font-semibold text-on-primary">
                           Câu {displayNumber}
                         </span>
                         <span className="font-mono text-xs tabular-nums text-muted-foreground">
                           {Number(q.max_points).toFixed(2)} đ
                         </span>
+                        {answered ? (
+                          <span className="inline-flex items-center gap-1 rounded-full bg-success-soft px-2 py-0.5 text-[11px] font-medium text-success">
+                            <CheckCircle2
+                              className="h-3 w-3"
+                              aria-hidden="true"
+                            />
+                            Đã trả lời
+                          </span>
+                        ) : partial ? (
+                          <span className="rounded-full bg-warning-soft px-2 py-0.5 text-[11px] font-medium text-warning">
+                            Chưa chọn đủ 4 ý
+                          </span>
+                        ) : null}
                       </div>
 
-                      {answered ? (
-                        <span className="inline-flex items-center gap-1 rounded-full bg-success-soft px-2 py-0.5 text-[11px] font-medium text-success">
-                          <CheckCircle2
-                            className="h-3 w-3"
-                            aria-hidden="true"
-                          />
-                          Đã trả lời
-                        </span>
-                      ) : partial ? (
-                        <span className="rounded-full bg-warning-soft px-2 py-0.5 text-[11px] font-medium text-warning">
-                          Chưa chọn đủ 4 ý
-                        </span>
-                      ) : null}
+                      <button
+                        type="button"
+                        aria-pressed={flagged}
+                        onClick={() => handleToggleFlag(q.id)}
+                        className={`inline-flex min-h-[40px] items-center gap-1.5 rounded-lg border px-3 py-1.5 text-xs font-medium transition-colors ${
+                          flagged
+                            ? "border-warning bg-warning-soft text-warning"
+                            : "border-border bg-background text-muted-foreground hover:bg-muted hover:text-foreground"
+                        }`}
+                      >
+                        <Flag
+                          className={`h-3.5 w-3.5 ${flagged ? "fill-warning/30" : ""}`}
+                          aria-hidden="true"
+                        />
+                        <span>{flagged ? "Đã đánh dấu" : "Đánh dấu"}</span>
+                      </button>
                     </div>
 
-                    <div className="max-w-full overflow-x-auto text-[15px] leading-relaxed text-foreground">
+                    <div className="min-w-0 max-w-full overflow-x-auto text-[15px] leading-relaxed text-foreground">
                       <MathRenderer content={q.stem} />
                     </div>
 
@@ -1091,7 +1184,7 @@ export function ExamRoomClient({ examId }: ExamRoomClientProps) {
                               >
                                 {key}
                               </span>
-                              <span className="min-w-0 max-w-full flex-1 overflow-x-auto pt-0.5">
+                              <span className="min-w-0 max-w-full flex-1 pt-0.5">
                                 <MathRenderer content={qMcqOptions[key]} />
                               </span>
                             </button>
@@ -1119,19 +1212,19 @@ export function ExamRoomClient({ examId }: ExamRoomClientProps) {
                                 <span className="mt-0.5 inline-flex h-6 w-6 shrink-0 items-center justify-center rounded bg-muted font-mono text-xs font-semibold text-primary">
                                   {opt.id})
                                 </span>
-                                <div className="min-w-0 max-w-full flex-1 overflow-x-auto">
+                                <div className="min-w-0 max-w-full flex-1">
                                   <MathRenderer content={opt.text} />
                                 </div>
                               </div>
 
-                              <div className="flex shrink-0 items-center gap-2 self-end sm:self-center">
+                              <div className="flex shrink-0 items-center gap-2.5 self-end sm:self-center">
                                 <button
                                   type="button"
                                   aria-pressed={chosen === true}
                                   onClick={() =>
                                     handleSelectTrueFalse(q.id, opt.id, true)
                                   }
-                                  className={`min-h-[38px] min-w-[68px] rounded-lg border px-3 text-xs font-semibold transition-colors ${
+                                  className={`min-h-[44px] min-w-[76px] rounded-lg border px-3 text-xs font-semibold transition-colors ${
                                     chosen === true
                                       ? "border-success bg-success text-white"
                                       : "border-border bg-card text-foreground hover:bg-muted"
@@ -1145,7 +1238,7 @@ export function ExamRoomClient({ examId }: ExamRoomClientProps) {
                                   onClick={() =>
                                     handleSelectTrueFalse(q.id, opt.id, false)
                                   }
-                                  className={`min-h-[38px] min-w-[68px] rounded-lg border px-3 text-xs font-semibold transition-colors ${
+                                  className={`min-h-[44px] min-w-[76px] rounded-lg border px-3 text-xs font-semibold transition-colors ${
                                     chosen === false
                                       ? "border-destructive bg-destructive text-white"
                                       : "border-border bg-card text-foreground hover:bg-muted"
@@ -1170,17 +1263,47 @@ export function ExamRoomClient({ examId }: ExamRoomClientProps) {
                           Đáp số ngắn (chấp nhận dấu phẩy hoặc dấu chấm, VD:
                           1,5 hoặc -3)
                         </label>
-                        <input
-                          id={`short-${q.id}`}
-                          type="text"
-                          inputMode="decimal"
-                          value={typeof qAnswer === "string" ? qAnswer : ""}
-                          onChange={(e) =>
-                            handleShortAnswerChange(q.id, e.target.value)
-                          }
-                          placeholder="Nhập đáp số..."
-                          className="min-h-[44px] w-full rounded-lg border border-border bg-card px-3.5 py-2 font-mono text-base tabular-nums text-foreground placeholder:font-sans placeholder:text-sm placeholder:text-muted-foreground focus:border-secondary focus:outline-none"
-                        />
+                        <div className="flex items-center gap-2">
+                          <input
+                            id={`short-${q.id}`}
+                            type="text"
+                            inputMode="text"
+                            value={typeof qAnswer === "string" ? qAnswer : ""}
+                            onChange={(e) =>
+                              handleShortAnswerChange(q.id, e.target.value)
+                            }
+                            placeholder="Nhập đáp số..."
+                            className="min-h-[44px] min-w-0 flex-1 rounded-lg border border-border bg-card px-3.5 py-2 font-mono text-base tabular-nums text-foreground placeholder:font-sans placeholder:text-sm placeholder:text-muted-foreground focus:border-secondary focus:outline-none"
+                          />
+                          <button
+                            type="button"
+                            onClick={() => {
+                              const cur = typeof qAnswer === "string" ? qAnswer : "";
+                              const next = cur.startsWith("-")
+                                ? cur.slice(1)
+                                : `-${cur}`;
+                              handleShortAnswerChange(q.id, next);
+                            }}
+                            aria-label="Đổi dấu âm / dương"
+                            title="Thêm hoặc bỏ dấu trừ"
+                            className="inline-flex min-h-[44px] min-w-[44px] shrink-0 items-center justify-center rounded-lg border border-border bg-background font-mono text-lg font-bold text-foreground transition-colors hover:bg-muted"
+                          >
+                            −
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              const cur = typeof qAnswer === "string" ? qAnswer : "";
+                              if (cur.includes(",") || cur.includes(".")) return;
+                              handleShortAnswerChange(q.id, cur ? `${cur},` : "0,");
+                            }}
+                            aria-label="Chèn dấu phẩy thập phân"
+                            title="Chèn dấu phẩy"
+                            className="inline-flex min-h-[44px] min-w-[44px] shrink-0 items-center justify-center rounded-lg border border-border bg-background font-mono text-lg font-bold text-foreground transition-colors hover:bg-muted"
+                          >
+                            ,
+                          </button>
+                        </div>
                       </div>
                     )}
 
@@ -1239,12 +1362,14 @@ export function ExamRoomClient({ examId }: ExamRoomClientProps) {
                       );
                       const partial = isQuestionPartiallyAnswered(q, answers);
                       const active = activeQuestionId === q.id;
+                      const flagged = flaggedSet.has(q.id);
                       return (
                         <button
                           key={q.id}
                           type="button"
                           onClick={() => scrollToQuestion(q.id)}
-                          className={`flex h-9 items-center justify-center rounded-lg border font-mono text-xs font-semibold tabular-nums transition-colors ${
+                          aria-label={`Câu ${displayNumber}${flagged ? " (đang đánh dấu)" : ""}${answered ? " (đã làm)" : ""}`}
+                          className={`relative flex h-9 items-center justify-center rounded-lg border font-mono text-xs font-semibold tabular-nums transition-colors ${
                             active
                               ? "border-secondary bg-secondary text-on-secondary"
                               : answered
@@ -1252,9 +1377,15 @@ export function ExamRoomClient({ examId }: ExamRoomClientProps) {
                                 : partial
                                   ? "border-warning/50 bg-warning-soft text-warning"
                                   : "border-border bg-background text-muted-foreground hover:bg-muted"
-                          }`}
+                          } ${flagged && !active ? "ring-1 ring-warning" : ""}`}
                         >
                           {displayNumber}
+                          {flagged && (
+                            <span
+                              className="absolute -top-1 -right-1 h-2.5 w-2.5 rounded-full bg-warning ring-2 ring-card"
+                              aria-hidden="true"
+                            />
+                          )}
                         </button>
                       );
                     })}
@@ -1271,6 +1402,10 @@ export function ExamRoomClient({ examId }: ExamRoomClientProps) {
               <span className="inline-flex items-center gap-1">
                 <span className="h-2.5 w-2.5 rounded-sm bg-background ring-1 ring-border" />
                 Chưa làm
+              </span>
+              <span className="inline-flex items-center gap-1">
+                <span className="h-2.5 w-2.5 rounded-full bg-warning" />
+                Phân vân ({stats.flaggedItems.length})
               </span>
               <span className="inline-flex items-center gap-1">
                 <span className="h-2.5 w-2.5 rounded-sm bg-secondary" />
@@ -1314,7 +1449,7 @@ export function ExamRoomClient({ examId }: ExamRoomClientProps) {
               <button
                 type="button"
                 onClick={() => setShowMobilePalette(false)}
-                className="rounded-lg border border-border p-1.5 text-foreground hover:bg-muted"
+                className="inline-flex h-10 w-10 items-center justify-center rounded-lg border border-border text-foreground hover:bg-muted"
                 aria-label="Đóng bảng câu hỏi"
               >
                 <X className="h-4 w-4" aria-hidden="true" />
@@ -1326,7 +1461,7 @@ export function ExamRoomClient({ examId }: ExamRoomClientProps) {
                   <p className="text-xs font-semibold text-muted-foreground">
                     {group.label}
                   </p>
-                  <div className="grid grid-cols-6 gap-2">
+                  <div className="grid grid-cols-5 gap-2">
                     {group.items.map(({ question: q, displayNumber }) => {
                       const answered = isQuestionAnswered(
                         q,
@@ -1334,20 +1469,31 @@ export function ExamRoomClient({ examId }: ExamRoomClientProps) {
                         essayImages,
                       );
                       const partial = isQuestionPartiallyAnswered(q, answers);
+                      const active = activeQuestionId === q.id;
+                      const flagged = flaggedSet.has(q.id);
                       return (
                         <button
                           key={q.id}
                           type="button"
                           onClick={() => scrollToQuestion(q.id)}
-                          className={`flex h-10 items-center justify-center rounded-lg border font-mono text-xs font-semibold tabular-nums ${
-                            answered
-                              ? "border-success/40 bg-success-soft text-success"
-                              : partial
-                                ? "border-warning/50 bg-warning-soft text-warning"
-                                : "border-border bg-background text-muted-foreground"
-                          }`}
+                          aria-label={`Câu ${displayNumber}${flagged ? " (đang đánh dấu)" : ""}`}
+                          className={`relative flex h-11 items-center justify-center rounded-lg border font-mono text-xs font-semibold tabular-nums ${
+                            active
+                              ? "border-secondary bg-secondary text-on-secondary"
+                              : answered
+                                ? "border-success/40 bg-success-soft text-success"
+                                : partial
+                                  ? "border-warning/50 bg-warning-soft text-warning"
+                                  : "border-border bg-background text-muted-foreground"
+                          } ${flagged && !active ? "ring-1 ring-warning" : ""}`}
                         >
                           {displayNumber}
+                          {flagged && (
+                            <span
+                              className="absolute -top-1 -right-1 h-2.5 w-2.5 rounded-full bg-warning ring-2 ring-card"
+                              aria-hidden="true"
+                            />
+                          )}
                         </button>
                       );
                     })}
@@ -1355,6 +1501,39 @@ export function ExamRoomClient({ examId }: ExamRoomClientProps) {
                 </div>
               ))}
             </div>
+
+            <div className="mt-4 flex flex-wrap gap-3 border-t border-border pt-3 text-xs text-muted-foreground">
+              <span className="inline-flex items-center gap-1.5">
+                <span className="h-2.5 w-2.5 rounded-sm bg-success-soft ring-1 ring-success/50" />
+                Đã làm
+              </span>
+              <span className="inline-flex items-center gap-1.5">
+                <span className="h-2.5 w-2.5 rounded-sm bg-background ring-1 ring-border" />
+                Chưa làm
+              </span>
+              <span className="inline-flex items-center gap-1.5">
+                <span className="h-2.5 w-2.5 rounded-full bg-warning" />
+                Phân vân ({stats.flaggedItems.length})
+              </span>
+              <span className="inline-flex items-center gap-1.5">
+                <span className="h-2.5 w-2.5 rounded-sm bg-secondary" />
+                Đang xem
+              </span>
+            </div>
+
+            <button
+              type="button"
+              onClick={() => {
+                setShowMobilePalette(false);
+                setSubmitError(null);
+                setShowConfirmModal(true);
+              }}
+              disabled={submitting}
+              className="mt-4 inline-flex min-h-[44px] w-full items-center justify-center gap-2 rounded-lg bg-primary px-4 py-2.5 text-sm font-semibold text-on-primary transition-colors hover:bg-primary-hover disabled:opacity-60"
+            >
+              <Send className="h-4 w-4" aria-hidden="true" />
+              Nộp bài thi
+            </button>
           </div>
         </div>
       )}
@@ -1387,13 +1566,30 @@ export function ExamRoomClient({ examId }: ExamRoomClientProps) {
               </button>
             </div>
 
-            <div className="space-y-2 rounded-lg bg-background p-3.5 text-sm">
-              <div className="flex justify-between">
-                <span className="text-muted-foreground">Số câu đã hoàn thành:</span>
-                <span className="font-mono font-semibold tabular-nums text-foreground">
-                  {stats.answered}/{stats.total}
-                </span>
+            <div className="grid grid-cols-3 gap-2 text-center">
+              <div className="rounded-lg border border-success/30 bg-success-soft p-2.5">
+                <p className="text-[11px] font-medium text-success">Đã làm</p>
+                <p className="mt-0.5 font-mono text-xl font-bold tabular-nums text-success">
+                  {stats.answered}
+                </p>
               </div>
+              <div className="rounded-lg border border-border bg-background p-2.5">
+                <p className="text-[11px] font-medium text-muted-foreground">
+                  Bỏ trống
+                </p>
+                <p className="mt-0.5 font-mono text-xl font-bold tabular-nums text-foreground">
+                  {stats.unansweredItems.length}
+                </p>
+              </div>
+              <div className="rounded-lg border border-warning/30 bg-warning-soft p-2.5">
+                <p className="text-[11px] font-medium text-warning">Phân vân</p>
+                <p className="mt-0.5 font-mono text-xl font-bold tabular-nums text-warning">
+                  {stats.flaggedItems.length}
+                </p>
+              </div>
+            </div>
+
+            <div className="space-y-2 rounded-lg bg-background p-3 text-sm">
               {groupedQuestions.some((g) => g.partType === "essay") && (
                 <div className="flex justify-between">
                   <span className="text-muted-foreground">Ảnh tự luận đã tải:</span>
@@ -1432,15 +1628,53 @@ export function ExamRoomClient({ examId }: ExamRoomClientProps) {
               </div>
             )}
 
-            {stats.unansweredLabels.length > 0 && (
-              <div className="space-y-1 rounded-lg bg-warning-soft px-3 py-2.5 text-xs text-warning">
+            {stats.unansweredItems.length > 0 && (
+              <div className="space-y-2 rounded-lg bg-warning-soft px-3 py-2.5 text-xs text-warning">
                 <p className="font-semibold">
-                  Còn {stats.unansweredLabels.length} câu chưa hoàn thành:
+                  Còn {stats.unansweredItems.length} câu chưa hoàn thành (bấm để
+                  xem lại):
                 </p>
-                <p className="font-mono tabular-nums">
-                  {stats.unansweredLabels.slice(0, 18).join(", ")}
-                  {stats.unansweredLabels.length > 18 ? "..." : ""}
+                <div className="flex max-h-28 flex-wrap gap-1.5 overflow-y-auto">
+                  {stats.unansweredItems.map((item) => (
+                    <button
+                      key={item.id}
+                      type="button"
+                      disabled={submitting}
+                      onClick={() => {
+                        setShowConfirmModal(false);
+                        scrollToQuestion(item.id);
+                      }}
+                      className="inline-flex min-h-[32px] items-center rounded-md border border-warning/40 bg-card px-2.5 py-1 font-mono text-xs font-semibold tabular-nums text-warning transition-colors hover:bg-warning/15"
+                    >
+                      {item.label}
+                    </button>
+                  ))}
+                </div>
+              </div>
+            )}
+
+            {stats.flaggedItems.length > 0 && (
+              <div className="space-y-2 rounded-lg border border-warning/30 bg-background px-3 py-2.5 text-xs">
+                <p className="inline-flex items-center gap-1.5 font-semibold text-warning">
+                  <Flag className="h-3.5 w-3.5 fill-warning/30" aria-hidden="true" />
+                  Câu đang đánh dấu phân vân ({stats.flaggedItems.length}):
                 </p>
+                <div className="flex max-h-24 flex-wrap gap-1.5 overflow-y-auto">
+                  {stats.flaggedItems.map((item) => (
+                    <button
+                      key={item.id}
+                      type="button"
+                      disabled={submitting}
+                      onClick={() => {
+                        setShowConfirmModal(false);
+                        scrollToQuestion(item.id);
+                      }}
+                      className="inline-flex min-h-[32px] items-center rounded-md border border-warning/40 bg-warning-soft px-2.5 py-1 font-mono text-xs font-semibold tabular-nums text-warning transition-colors hover:bg-warning/20"
+                    >
+                      {item.label}
+                    </button>
+                  ))}
+                </div>
               </div>
             )}
 

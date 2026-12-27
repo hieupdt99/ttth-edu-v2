@@ -12,11 +12,13 @@ import {
   Clock,
   ImageOff,
   Loader2,
+  MessageSquareText,
   ShieldAlert,
   X,
   XCircle,
 } from "lucide-react";
 import { MathRenderer } from "@/components/math/MathRenderer";
+import { useModalBehavior } from "@/components/ui/useModalBehavior";
 import { normalizeSolutionSteps } from "@/lib/latex/steps";
 import {
   DIFFICULTY_LABELS,
@@ -59,7 +61,12 @@ export function SubmissionResultClient({
   const [openSolutions, setOpenSolutions] = useState<Record<string, boolean>>(
     {},
   );
+  const [revealedStepCounts, setRevealedStepCounts] = useState<
+    Record<string, number>
+  >({});
   const [previewImageUrl, setPreviewImageUrl] = useState<string | null>(null);
+
+  useModalBehavior(Boolean(previewImageUrl), () => setPreviewImageUrl(null));
 
   useEffect(() => {
     let cancelled = false;
@@ -156,8 +163,107 @@ export function SubmissionResultClient({
     return indexedQuestions;
   }, [indexedQuestions, filter]);
 
-  function toggleSolution(questionId: string) {
-    setOpenSolutions((prev) => ({ ...prev, [questionId]: !prev[questionId] }));
+  const partBreakdown = useMemo(() => {
+    const questions = data?.questions ?? [];
+    const order: Array<"mcq" | "true_false" | "short_answer" | "essay"> = [
+      "mcq",
+      "true_false",
+      "short_answer",
+      "essay",
+    ];
+    const items: Array<{
+      partType: "mcq" | "true_false" | "short_answer" | "essay";
+      label: string;
+      earned: number;
+      max: number;
+      hasPending: boolean;
+      count: number;
+    }> = [];
+
+    for (const partType of order) {
+      const partQs = questions.filter((q) => q.part_type === partType);
+      if (partQs.length === 0) continue;
+      let earned = 0;
+      let max = 0;
+      let hasPending = false;
+      for (const q of partQs) {
+        max += Number(q.max_points ?? 0);
+        if (q.part_type === "essay" && q.earned_score === null) {
+          hasPending = true;
+        } else if (q.earned_score !== null) {
+          earned += Number(q.earned_score);
+        }
+      }
+      const label =
+        partType === "mcq"
+          ? "Phần I · TN"
+          : partType === "true_false"
+            ? "Phần II · ĐS"
+            : partType === "short_answer"
+              ? "Phần III · TLN"
+              : "Phần IV · TL";
+      items.push({
+        partType,
+        label,
+        earned,
+        max,
+        hasPending,
+        count: partQs.length,
+      });
+    }
+    return items;
+  }, [data]);
+
+  const filteredWithSolution = useMemo(
+    () =>
+      filteredQuestions.filter(
+        ({ question: q }) =>
+          q.solution_steps.length > 0 ||
+          Boolean(q.raw_solution && q.raw_solution.trim()),
+      ),
+    [filteredQuestions],
+  );
+
+  const allFilteredSolutionsOpen =
+    filteredWithSolution.length > 0 &&
+    filteredWithSolution.every(({ question: q }) => Boolean(openSolutions[q.id]));
+
+  function toggleSolution(questionId: string, stepCount: number) {
+    setOpenSolutions((prev) => {
+      const nextOpen = !prev[questionId];
+      if (nextOpen && stepCount > 1) {
+        setRevealedStepCounts((stepPrev) => ({
+          ...stepPrev,
+          [questionId]: stepPrev[questionId] ?? 1,
+        }));
+      }
+      return { ...prev, [questionId]: nextOpen };
+    });
+  }
+
+  function toggleAllSolutions() {
+    if (allFilteredSolutionsOpen) {
+      setOpenSolutions((prev) => {
+        const next = { ...prev };
+        for (const { question: q } of filteredWithSolution) {
+          next[q.id] = false;
+        }
+        return next;
+      });
+      return;
+    }
+
+    const nextOpen: Record<string, boolean> = { ...openSolutions };
+    const nextSteps: Record<string, number> = { ...revealedStepCounts };
+    for (const { question: q } of filteredWithSolution) {
+      nextOpen[q.id] = true;
+      const stepCount = normalizeSolutionSteps(q.solution_steps).length;
+      if (stepCount > 0) {
+        nextSteps[q.id] = stepCount;
+      }
+    }
+    setOpenSolutions(nextOpen);
+    setRevealedStepCounts(nextSteps);
   }
 
   if (loading) {
@@ -331,6 +437,34 @@ export function SubmissionResultClient({
           </div>
         </div>
 
+        {/* Per-part score breakdown */}
+        {partBreakdown.length > 0 && (
+          <div className="mt-3 grid grid-cols-2 gap-2 sm:grid-cols-4">
+            {partBreakdown.map((part) => (
+              <div
+                key={part.partType}
+                className="flex flex-col rounded-lg border border-border/80 bg-background/70 px-3 py-2"
+              >
+                <span className="text-[11px] font-medium text-muted-foreground">
+                  {part.label} ({part.count} câu)
+                </span>
+                {part.hasPending ? (
+                  <span className="mt-0.5 text-xs font-semibold text-warning">
+                    Chờ chấm · /{part.max.toFixed(2)} đ
+                  </span>
+                ) : (
+                  <span className="mt-0.5 font-mono text-sm font-bold tabular-nums text-foreground">
+                    {part.earned.toFixed(2)}
+                    <span className="font-normal text-muted-foreground">
+                      /{part.max.toFixed(2)} đ
+                    </span>
+                  </span>
+                )}
+              </div>
+            ))}
+          </div>
+        )}
+
         {/* Summary pills */}
         <div className="mt-4 flex flex-wrap items-center gap-2 border-t border-border/70 pt-4 text-xs">
           <span className="inline-flex items-center gap-1 rounded-full bg-success-soft px-2.5 py-1 font-medium text-success">
@@ -370,31 +504,52 @@ export function SubmissionResultClient({
         </div>
       )}
 
-      {/* Filter pills */}
-      <div className="flex flex-wrap items-center gap-2" role="tablist">
-        <FilterPill
-          active={filter === "all"}
-          onClick={() => setFilter("all")}
-          label={`Tất cả (${summaryCounts.total})`}
-        />
-        <FilterPill
-          active={filter === "wrong"}
-          onClick={() => setFilter("wrong")}
-          label={`Chỉ xem câu sai / chưa đạt (${summaryCounts.wrong})`}
-          tone="destructive"
-        />
-        <FilterPill
-          active={filter === "correct"}
-          onClick={() => setFilter("correct")}
-          label={`Câu đúng (${summaryCounts.correct})`}
-          tone="success"
-        />
-        {hasEssay && (
+      {/* Filter pills + expand/collapse all solutions */}
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="flex flex-wrap items-center gap-2" role="tablist">
           <FilterPill
-            active={filter === "essay"}
-            onClick={() => setFilter("essay")}
-            label={`Tự luận (${indexedQuestions.filter((i) => i.question.part_type === "essay").length})`}
+            active={filter === "all"}
+            onClick={() => setFilter("all")}
+            label={`Tất cả (${summaryCounts.total})`}
           />
+          <FilterPill
+            active={filter === "wrong"}
+            onClick={() => setFilter("wrong")}
+            label={`Chỉ xem câu sai / chưa đạt (${summaryCounts.wrong})`}
+            tone="destructive"
+          />
+          <FilterPill
+            active={filter === "correct"}
+            onClick={() => setFilter("correct")}
+            label={`Câu đúng (${summaryCounts.correct})`}
+            tone="success"
+          />
+          {hasEssay && (
+            <FilterPill
+              active={filter === "essay"}
+              onClick={() => setFilter("essay")}
+              label={`Tự luận (${indexedQuestions.filter((i) => i.question.part_type === "essay").length})`}
+            />
+          )}
+        </div>
+
+        {answersRevealed && filteredWithSolution.length > 0 && (
+          <button
+            type="button"
+            onClick={toggleAllSolutions}
+            className="inline-flex min-h-[36px] items-center gap-1.5 rounded-lg border border-border bg-card px-3 py-1.5 text-xs font-semibold text-primary transition-colors hover:bg-muted"
+          >
+            {allFilteredSolutionsOpen ? (
+              <ChevronUp className="h-3.5 w-3.5" aria-hidden="true" />
+            ) : (
+              <ChevronDown className="h-3.5 w-3.5" aria-hidden="true" />
+            )}
+            <span>
+              {allFilteredSolutionsOpen
+                ? "Thu gọn tất cả lời giải"
+                : "Mở tất cả lời giải"}
+            </span>
+          </button>
         )}
       </div>
 
@@ -488,7 +643,7 @@ export function SubmissionResultClient({
                 </div>
 
                 {/* Stem */}
-                <div className="text-[15px] leading-relaxed text-foreground">
+                <div className="min-w-0 max-w-full overflow-x-auto text-[15px] leading-relaxed text-foreground">
                   <MathRenderer content={q.stem} />
                 </div>
 
@@ -514,59 +669,119 @@ export function SubmissionResultClient({
                 </div>
 
                 {/* Expandable step-by-step solution */}
-                {hasSolution && (
-                  <div className="mt-4 border-t border-border/70 pt-3">
-                    <button
-                      type="button"
-                      onClick={() => toggleSolution(q.id)}
-                      aria-expanded={solutionOpen}
-                      className="inline-flex items-center gap-1.5 rounded-lg border border-border bg-background px-3 py-1.5 text-xs font-semibold text-primary transition-colors hover:bg-muted"
-                    >
-                      {solutionOpen ? (
-                        <ChevronUp className="h-4 w-4" aria-hidden="true" />
-                      ) : (
-                        <ChevronDown className="h-4 w-4" aria-hidden="true" />
-                      )}
-                      {solutionOpen
-                        ? "Ẩn lời giải"
-                        : "Xem lời giải từng bước"}
-                    </button>
+                {hasSolution && (() => {
+                  const normalizedSteps = normalizeSolutionSteps(
+                    q.solution_steps,
+                  );
+                  const totalSteps = normalizedSteps.length;
+                  const visibleCount = Math.min(
+                    totalSteps,
+                    Math.max(1, revealedStepCounts[q.id] ?? 1),
+                  );
+                  return (
+                    <div className="mt-4 border-t border-border/70 pt-3">
+                      <button
+                        type="button"
+                        onClick={() => toggleSolution(q.id, totalSteps)}
+                        aria-expanded={solutionOpen}
+                        className="inline-flex min-h-[38px] items-center gap-1.5 rounded-lg border border-border bg-background px-3 py-1.5 text-xs font-semibold text-primary transition-colors hover:bg-muted"
+                      >
+                        {solutionOpen ? (
+                          <ChevronUp className="h-4 w-4" aria-hidden="true" />
+                        ) : (
+                          <ChevronDown className="h-4 w-4" aria-hidden="true" />
+                        )}
+                        {solutionOpen
+                          ? "Ẩn lời giải"
+                          : totalSteps > 1
+                            ? `Xem lời giải từng bước (${totalSteps} bước)`
+                            : "Xem lời giải"}
+                      </button>
 
-                    {solutionOpen && (() => {
-                      const normalizedSteps = normalizeSolutionSteps(
-                        q.solution_steps,
-                      );
-                      return (
+                      {solutionOpen && (
                         <div className="mt-3 space-y-2.5 rounded-xl border border-border bg-background p-4 text-[14.5px] leading-relaxed text-foreground">
-                          {normalizedSteps.length > 0 ? (
-                            <ol className="space-y-2.5">
-                              {normalizedSteps.map((step, idx) => (
-                                <li
-                                  key={idx}
-                                  className="flex items-start gap-2.5"
-                                >
-                                  <span className="mt-0.5 inline-flex h-5 w-5 shrink-0 items-center justify-center rounded-full bg-primary/10 font-mono text-[11px] font-bold text-primary">
-                                    {idx + 1}
-                                  </span>
-                                  <div className="min-w-0 flex-1 space-y-0.5">
-                                    {step.title && (
-                                      <p className="text-xs font-semibold text-primary">
-                                        {step.title}
-                                      </p>
-                                    )}
-                                    <MathRenderer content={step.content} />
-                                  </div>
-                                </li>
-                              ))}
-                            </ol>
+                          {totalSteps > 0 ? (
+                            <>
+                              <ol className="space-y-2.5">
+                                {normalizedSteps
+                                  .slice(0, visibleCount)
+                                  .map((step, idx) => (
+                                    <li
+                                      key={idx}
+                                      className="flex min-w-0 items-start gap-2.5"
+                                    >
+                                      <span className="mt-0.5 inline-flex h-5 w-5 shrink-0 items-center justify-center rounded-full bg-primary/10 font-mono text-[11px] font-bold text-primary">
+                                        {idx + 1}
+                                      </span>
+                                      <div className="min-w-0 flex-1 space-y-0.5 overflow-x-auto">
+                                        {step.title && (
+                                          <p className="text-xs font-semibold text-primary">
+                                            {step.title}
+                                          </p>
+                                        )}
+                                        <MathRenderer content={step.content} />
+                                      </div>
+                                    </li>
+                                  ))}
+                              </ol>
+
+                              {totalSteps > 1 && (
+                                <div className="flex flex-wrap items-center gap-2 border-t border-border/60 pt-2.5">
+                                  {visibleCount < totalSteps ? (
+                                    <>
+                                      <button
+                                        type="button"
+                                        onClick={() =>
+                                          setRevealedStepCounts((prev) => ({
+                                            ...prev,
+                                            [q.id]: visibleCount + 1,
+                                          }))
+                                        }
+                                        className="inline-flex min-h-[36px] items-center gap-1.5 rounded-lg bg-primary px-3 py-1.5 text-xs font-semibold text-on-primary hover:bg-primary-hover"
+                                      >
+                                        Hiện bước tiếp theo ({visibleCount + 1}/
+                                        {totalSteps})
+                                      </button>
+                                      <button
+                                        type="button"
+                                        onClick={() =>
+                                          setRevealedStepCounts((prev) => ({
+                                            ...prev,
+                                            [q.id]: totalSteps,
+                                          }))
+                                        }
+                                        className="inline-flex min-h-[36px] items-center rounded-lg border border-border bg-card px-3 py-1.5 text-xs font-medium text-foreground hover:bg-muted"
+                                      >
+                                        Xem toàn bộ ({totalSteps} bước)
+                                      </button>
+                                    </>
+                                  ) : (
+                                    <button
+                                      type="button"
+                                      onClick={() =>
+                                        setRevealedStepCounts((prev) => ({
+                                          ...prev,
+                                          [q.id]: 1,
+                                        }))
+                                      }
+                                      className="inline-flex min-h-[32px] items-center rounded-lg px-2 py-1 text-xs font-medium text-muted-foreground hover:bg-muted hover:text-foreground"
+                                    >
+                                      Thu gọn về bước 1
+                                    </button>
+                                  )}
+                                </div>
+                              )}
+                            </>
                           ) : q.raw_solution ? (
-                            <MathRenderer content={q.raw_solution} />
+                            <div className="min-w-0 max-w-full overflow-x-auto">
+                              <MathRenderer content={q.raw_solution} />
+                            </div>
                           ) : null}
                         </div>
-                      );
-                    })()}
-                  </div>
-                )}
+                      )}
+                    </div>
+                  );
+                })()}
               </article>
             );
           })}
@@ -589,7 +804,7 @@ export function SubmissionResultClient({
             <button
               type="button"
               onClick={() => setPreviewImageUrl(null)}
-              className="absolute right-3 top-3 inline-flex h-8 w-8 items-center justify-center rounded-lg border border-border bg-card text-foreground hover:bg-muted"
+              className="absolute right-3 top-3 inline-flex h-10 w-10 items-center justify-center rounded-lg border border-border bg-card text-foreground hover:bg-muted"
               aria-label="Đóng"
             >
               <X className="h-4 w-4" aria-hidden="true" />
@@ -871,9 +1086,13 @@ function QuestionAnswerComparison({
   return (
     <div className="space-y-3">
       {/* Teacher grading box */}
-      <div className="rounded-lg border border-border bg-background p-3.5 text-sm">
+      <div className="rounded-lg border border-secondary/35 bg-card p-3.5 text-sm">
         <div className="flex flex-wrap items-center justify-between gap-2">
-          <span className="font-semibold text-foreground">
+          <span className="inline-flex items-center gap-1.5 font-semibold text-primary">
+            <MessageSquareText
+              className="h-4 w-4 text-secondary"
+              aria-hidden="true"
+            />
             Đánh giá của giáo viên
           </span>
           {q.earned_score !== null ? (

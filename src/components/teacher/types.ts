@@ -168,6 +168,9 @@ export interface SubmissionDetailPayload {
   }>;
   essayImages: SignedEssayImage[];
   nextPendingSubmissionId: string | null;
+  pendingRemainingCount?: number;
+  prevSubmissionId?: string | null;
+  nextSubmissionId?: string | null;
 }
 
 export interface WeakTopicItem {

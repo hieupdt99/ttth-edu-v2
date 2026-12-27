@@ -19,8 +19,8 @@ export default async function LoginPage({ searchParams }: LoginPageProps) {
     <main className="flex min-h-screen items-center justify-center bg-background px-4 py-8 sm:px-6">
       <div className="grid w-full max-w-4xl grid-cols-1 overflow-hidden rounded-2xl border border-border bg-card md:grid-cols-12">
         {/* Left: Brand Identity on crisp white surface */}
-        <section className="flex flex-col justify-between border-b border-border bg-card p-8 md:col-span-5 md:border-b-0 md:border-r md:p-10">
-          <div className="space-y-5">
+        <section className="flex flex-col justify-between border-b border-border bg-card p-5 md:col-span-5 md:border-b-0 md:border-r md:p-10">
+          <div className="space-y-4 md:space-y-5">
             <div className="flex items-center gap-3">
               <Image
                 src="/logo.png"
@@ -28,10 +28,10 @@ export default async function LoginPage({ searchParams }: LoginPageProps) {
                 width={56}
                 height={56}
                 priority
-                className="h-14 w-14 rounded-xl bg-white object-contain"
+                className="h-11 w-11 rounded-xl bg-white object-contain md:h-14 md:w-14"
               />
               <div>
-                <p className="text-lg font-bold tracking-tight text-primary">
+                <p className="text-base font-bold tracking-tight text-primary md:text-lg">
                   TTTH Education
                 </p>
                 <p className="text-xs font-medium text-muted-foreground">
@@ -40,7 +40,7 @@ export default async function LoginPage({ searchParams }: LoginPageProps) {
               </div>
             </div>
 
-            <div className="space-y-2 pt-2">
+            <div className="hidden space-y-2 pt-2 md:block">
               <h1 className="text-2xl font-bold tracking-tight text-foreground">
                 Không gian học tập &amp; thi thử nghiêm túc
               </h1>
@@ -51,7 +51,7 @@ export default async function LoginPage({ searchParams }: LoginPageProps) {
             </div>
           </div>
 
-          <ul className="mt-8 space-y-3 border-t border-border/80 pt-6 text-sm text-muted-foreground">
+          <ul className="mt-8 hidden space-y-3 border-t border-border/80 pt-6 text-sm text-muted-foreground md:block">
             <li className="flex items-center gap-2.5">
               <BookOpenCheck
                 className="h-4 w-4 shrink-0 text-secondary"
@@ -77,7 +77,7 @@ export default async function LoginPage({ searchParams }: LoginPageProps) {
         </section>
 
         {/* Right: Shared Login Form */}
-        <section className="flex flex-col justify-center bg-background/40 p-8 md:col-span-7 md:p-10">
+        <section className="flex flex-col justify-center bg-background/40 p-6 md:col-span-7 md:p-10">
           <div className="mx-auto w-full max-w-sm space-y-6">
             <div className="space-y-1.5">
               <h2 className="text-xl font-bold tracking-tight text-foreground">

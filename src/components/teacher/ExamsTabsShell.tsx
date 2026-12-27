@@ -23,11 +23,13 @@ const TABS: Array<{
 interface ExamsTabsShellProps {
   initialTab?: ExamsTabKey;
   initialExamId?: string;
+  initialStatus?: "pending_essay" | "graded";
 }
 
 export function ExamsTabsShell({
   initialTab = "published",
   initialExamId,
+  initialStatus,
 }: ExamsTabsShellProps) {
   const [activeTab, setActiveTab] = useState<ExamsTabKey>(initialTab);
   const [exams, setExams] = useState<ExamSummary[]>([]);
@@ -37,6 +39,9 @@ export function ExamsTabsShell({
   const [selectedSubmissionExamId, setSelectedSubmissionExamId] = useState<
     string | undefined
   >(initialExamId);
+  const [selectedSubmissionStatus, setSelectedSubmissionStatus] = useState<
+    "pending_essay" | "graded" | undefined
+  >(initialStatus);
   const [gradingSubmissionId, setGradingSubmissionId] = useState<string | null>(
     null,
   );
@@ -77,9 +82,31 @@ export function ExamsTabsShell({
     [exams],
   );
 
+  function syncTabUrl(
+    tab: ExamsTabKey,
+    examId?: string,
+    status?: "pending_essay" | "graded",
+  ) {
+    if (typeof window === "undefined") return;
+    const params = new URLSearchParams();
+    params.set("tab", tab);
+    if (tab === "submissions") {
+      if (examId) params.set("examId", examId);
+      if (status) params.set("status", status);
+    }
+    window.history.replaceState(null, "", `?${params.toString()}`);
+  }
+
+  function handleSelectTab(tab: ExamsTabKey) {
+    setActiveTab(tab);
+    syncTabUrl(tab, selectedSubmissionExamId, selectedSubmissionStatus);
+  }
+
   function handleOpenSubmissions(examId: string) {
     setSelectedSubmissionExamId(examId);
+    setSelectedSubmissionStatus(undefined);
     setActiveTab("submissions");
+    syncTabUrl("submissions", examId, undefined);
   }
 
   return (
@@ -110,7 +137,7 @@ export function ExamsTabsShell({
                 type="button"
                 role="tab"
                 aria-selected={selected}
-                onClick={() => setActiveTab(tab.key)}
+                onClick={() => handleSelectTab(tab.key)}
                 className={`inline-flex shrink-0 items-center gap-2 border-b-2 px-4 py-2.5 text-sm font-medium transition-colors ${
                   selected
                     ? "border-secondary text-primary"
@@ -123,7 +150,7 @@ export function ExamsTabsShell({
                   <span
                     className={`rounded-full px-1.5 py-0.5 font-mono text-[11px] tabular-nums ${
                       selected
-                        ? "bg-sky-50 text-secondary"
+                        ? "bg-secondary-soft text-secondary"
                         : "bg-muted text-muted-foreground"
                     }`}
                   >
@@ -183,6 +210,7 @@ export function ExamsTabsShell({
             <SubmissionsTab
               exams={exams}
               initialExamId={selectedSubmissionExamId}
+              initialStatus={selectedSubmissionStatus}
               onOpenGrade={(id) => setGradingSubmissionId(id)}
               refreshToken={submissionsRefreshToken}
             />

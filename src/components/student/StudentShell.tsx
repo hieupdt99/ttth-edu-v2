@@ -3,7 +3,7 @@
 import { useState, type ReactNode } from "react";
 import Link from "next/link";
 import Image from "next/image";
-import { useRouter } from "next/navigation";
+import { usePathname, useRouter } from "next/navigation";
 import { LogOut } from "lucide-react";
 
 interface StudentShellProps {
@@ -19,8 +19,10 @@ export function StudentShell({
   classNameLabel,
   children,
 }: StudentShellProps) {
+  const pathname = usePathname();
   const router = useRouter();
   const [loggingOut, setLoggingOut] = useState(false);
+  const isExamRoom = pathname?.startsWith("/student/exams/") ?? false;
 
   async function handleLogout() {
     setLoggingOut(true);
@@ -35,7 +37,13 @@ export function StudentShell({
 
   return (
     <div className="flex min-h-screen flex-col bg-background">
-      <header className="border-b border-border bg-card">
+      <header
+        className={
+          isExamRoom
+            ? "hidden border-b border-border bg-card lg:block"
+            : "border-b border-border bg-card"
+        }
+      >
         <div className="mx-auto flex h-16 max-w-5xl items-center justify-between gap-4 px-4 sm:px-6">
           <Link href="/student" className="flex items-center gap-2.5">
             <Image
@@ -66,11 +74,18 @@ export function StudentShell({
               </p>
             </div>
 
+            {classNameLabel && (
+              <span className="rounded-md bg-muted px-2 py-1 text-xs font-medium text-primary sm:hidden">
+                {classNameLabel}
+              </span>
+            )}
+
             <button
               type="button"
               onClick={handleLogout}
               disabled={loggingOut}
-              className="inline-flex items-center gap-1.5 rounded-lg border border-border bg-card px-3 py-2 text-xs font-medium text-foreground transition-colors hover:bg-muted disabled:opacity-60 sm:text-sm"
+              aria-label="Đăng xuất"
+              className="inline-flex min-h-[40px] min-w-[40px] items-center justify-center gap-1.5 rounded-lg border border-border bg-card px-3 py-2 text-xs font-medium text-foreground transition-colors hover:bg-muted disabled:opacity-60 sm:text-sm"
             >
               <LogOut className="h-4 w-4" aria-hidden="true" />
               <span className="hidden sm:inline">
@@ -81,7 +96,13 @@ export function StudentShell({
         </div>
       </header>
 
-      <main className="mx-auto w-full max-w-5xl flex-1 px-4 py-6 sm:px-6">
+      <main
+        className={
+          isExamRoom
+            ? "mx-auto w-full max-w-5xl flex-1 px-4 pt-2 pb-6 sm:px-6 lg:py-6"
+            : "mx-auto w-full max-w-5xl flex-1 px-4 py-6 sm:px-6"
+        }
+      >
         {children}
       </main>
     </div>

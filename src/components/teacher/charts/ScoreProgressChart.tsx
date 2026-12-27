@@ -95,7 +95,7 @@ export function ScoreProgressChart({ points }: ScoreProgressChartProps) {
                   x2={SVG_W - PAD_RIGHT}
                   y1={y}
                   y2={y}
-                  stroke={tick === 0 ? "#94A3B8" : "#CBD5E1"}
+                  stroke="var(--color-border)"
                   strokeWidth={tick === 0 ? 1.2 : 1}
                   strokeDasharray={tick === 0 ? undefined : "4 4"}
                 />
@@ -103,7 +103,7 @@ export function ScoreProgressChart({ points }: ScoreProgressChartProps) {
                   x={PAD_LEFT - 12}
                   y={y + 4}
                   textAnchor="end"
-                  fill="#475569"
+                  fill="var(--color-muted-foreground)"
                   fontSize="12"
                   fontFamily="var(--font-mono), monospace"
                 >
@@ -119,7 +119,7 @@ export function ScoreProgressChart({ points }: ScoreProgressChartProps) {
             x2={SVG_W - PAD_RIGHT}
             y1={getY(5)}
             y2={getY(5)}
-            stroke="#0F766E"
+            stroke="var(--color-success)"
             strokeOpacity={0.35}
             strokeWidth={1.2}
             strokeDasharray="6 4"
@@ -131,8 +131,8 @@ export function ScoreProgressChart({ points }: ScoreProgressChartProps) {
             x2={coords[safeActiveIdx].x}
             y1={PAD_TOP}
             y2={PAD_TOP + innerH}
-            stroke="#0284C7"
-            strokeOpacity={0.5}
+            stroke="var(--color-primary)"
+            strokeOpacity={0.45}
             strokeWidth={1.2}
             strokeDasharray="4 4"
           />
@@ -140,11 +140,11 @@ export function ScoreProgressChart({ points }: ScoreProgressChartProps) {
           {/* Area fill & line for multiple points */}
           {coords.length > 1 && (
             <>
-              <path d={areaPath} fill="#0284C7" fillOpacity={0.08} />
+              <path d={areaPath} fill="var(--color-primary)" fillOpacity={0.08} />
               <path
                 d={linePath}
                 fill="none"
-                stroke="#0284C7"
+                stroke="var(--color-primary)"
                 strokeWidth={2.5}
                 strokeLinejoin="round"
                 strokeLinecap="round"
@@ -189,8 +189,8 @@ export function ScoreProgressChart({ points }: ScoreProgressChartProps) {
                     cx={c.x}
                     cy={c.y}
                     r={11}
-                    fill="#0284C7"
-                    fillOpacity={0.16}
+                    fill="var(--color-primary)"
+                    fillOpacity={0.14}
                   />
                 )}
 
@@ -199,8 +199,8 @@ export function ScoreProgressChart({ points }: ScoreProgressChartProps) {
                   cx={c.x}
                   cy={c.y}
                   r={isActive ? 6.5 : 5}
-                  fill={isActive ? "#0284C7" : "#FFFFFF"}
-                  stroke="#0284C7"
+                  fill={isActive ? "var(--color-primary)" : "var(--color-card)"}
+                  stroke="var(--color-primary)"
                   strokeWidth={2.5}
                 />
 
@@ -210,7 +210,7 @@ export function ScoreProgressChart({ points }: ScoreProgressChartProps) {
                     x={c.x}
                     y={Math.max(14, c.y - 12)}
                     textAnchor="middle"
-                    fill={isActive ? "#1E3A5F" : "#475569"}
+                    fill={isActive ? "var(--color-primary)" : "var(--color-muted-foreground)"}
                     fontSize={isActive ? "12" : "11"}
                     fontWeight={isActive ? "700" : "500"}
                     fontFamily="var(--font-mono), monospace"
@@ -225,7 +225,7 @@ export function ScoreProgressChart({ points }: ScoreProgressChartProps) {
                     x={c.x}
                     y={SVG_H - 14}
                     textAnchor="middle"
-                    fill={isActive ? "#0F172A" : "#475569"}
+                    fill={isActive ? "var(--color-foreground)" : "var(--color-muted-foreground)"}
                     fontSize="11.5"
                     fontWeight={isActive ? "700" : "500"}
                     fontFamily="var(--font-mono), monospace"

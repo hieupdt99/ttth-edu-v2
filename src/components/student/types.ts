@@ -27,6 +27,7 @@ export interface ExamDraftPayload {
   idempotencyKey?: string;
   startedAt: string;
   answers: StudentAnswersMap;
+  flaggedQuestionIds?: string[];
   essayImages?: Record<string, DraftEssayImageMeta[]>;
   tabSwitchCount: number;
   totalAwaySeconds: number;

@@ -1,9 +1,11 @@
 import { NextRequest, NextResponse } from "next/server";
 import { requireTeacher } from "@/lib/ai/auth";
 import {
+  LATEX_JSON_ESCAPE_RULE,
   runStructuredInteraction,
   toVietnameseAiError,
 } from "@/lib/ai/gemini";
+import { repairLatexJsonEscapes } from "@/lib/latex/repair";
 import {
   findLessonByCode,
   getKnttLessons,
@@ -107,6 +109,7 @@ function buildClassifySystemInstruction(): string {
     "- `topic_code`: chính xác 5 ký tự in hoa thuộc danh sách 79 bài trên (không kèm dấu ngoặc vuông, không kèm ký tự mức độ).",
     "- `difficulty`: chỉ nhận 1 trong 3 giá trị: `B` (Biết), `H` (Hiểu), `V` (Vận dụng).",
     "- `reason`: giải thích ngắn gọn 1 câu bằng tiếng Việt nêu rõ gốc kiến thức và lý do chọn mức độ.",
+    `- ${LATEX_JSON_ESCAPE_RULE}`,
   ].join("\n");
 }
 
@@ -354,7 +357,9 @@ function normalizeAiClassification(
       ? aiItem.difficulty.trim().toUpperCase()
       : "";
   const reason =
-    typeof aiItem.reason === "string" ? aiItem.reason.trim() : "";
+    typeof aiItem.reason === "string"
+      ? repairLatexJsonEscapes(aiItem.reason.trim())
+      : "";
 
   const rawAiCode = `${topicCode}${difficultyRaw}` || null;
 

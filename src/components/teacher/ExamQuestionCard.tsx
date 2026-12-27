@@ -388,7 +388,7 @@ export function ExamQuestionCard({
             {PART_BADGE_LABELS[question.part_type]}
           </span>
 
-          <span className="rounded-md border border-secondary/25 bg-sky-50 px-2.5 py-0.5 text-xs font-semibold text-secondary">
+          <span className="rounded-md border border-secondary/25 bg-secondary-soft px-2.5 py-0.5 text-xs font-semibold text-secondary">
             Khối {effectiveGrade}
           </span>
 
@@ -431,7 +431,7 @@ export function ExamQuestionCard({
                 setShowPasteBox(true);
                 window.setTimeout(() => pasteBoxRef.current?.focus(), 0);
               }}
-              className="inline-flex items-center gap-1 rounded-lg border border-secondary/40 bg-sky-50 px-2.5 py-1.5 text-xs font-semibold text-secondary hover:bg-sky-100"
+              className="inline-flex items-center gap-1 rounded-lg border border-secondary/40 bg-secondary-soft px-2.5 py-1.5 text-xs font-semibold text-secondary hover:bg-primary-soft"
             >
               <ImagePlus className="h-3.5 w-3.5" aria-hidden="true" />
               <span>+ Dán hình đề</span>
@@ -598,7 +598,7 @@ export function ExamQuestionCard({
           onDrop={handleDropImage}
           className={`space-y-2 rounded-xl border p-4 outline-none transition-colors focus-visible:ring-2 focus-visible:ring-ring ${
             isDragOver
-              ? "border-secondary bg-sky-50"
+              ? "border-secondary bg-primary-soft"
               : "border-warning/50 bg-warning-soft/80"
           }`}
         >
@@ -756,7 +756,7 @@ export function ExamQuestionCard({
 
       {/* Collapsible Inline Raw LaTeX Editor */}
       {showLatexEditor && (
-        <div className="space-y-3 rounded-xl border border-secondary/40 bg-sky-50/40 p-4">
+        <div className="space-y-3 rounded-xl border border-secondary/40 bg-primary-soft/50 p-4">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <span className="text-xs font-bold text-primary">
               Chỉnh sửa trực tiếp dữ liệu LaTeX
@@ -933,7 +933,7 @@ export function ExamQuestionCard({
             setShowSteps(true);
             onAiSplit();
           }}
-          className="inline-flex items-center gap-1.5 rounded-lg border border-secondary/40 bg-sky-50 px-3 py-1.5 text-xs font-semibold text-secondary transition-colors hover:bg-sky-100 disabled:opacity-50"
+          className="inline-flex items-center gap-1.5 rounded-lg border border-secondary/40 bg-secondary-soft px-3 py-1.5 text-xs font-semibold text-secondary transition-colors hover:bg-primary-soft disabled:opacity-50"
         >
           {busyAi ? (
             <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />

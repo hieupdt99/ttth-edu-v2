@@ -16,6 +16,7 @@ import {
   deduplicateUsername,
   generateBaseStudentUsername,
 } from "@/lib/username";
+import { useModalBehavior } from "@/components/ui/useModalBehavior";
 import type { ClassWithCount } from "./types";
 
 interface BulkImportStudentsModalProps {
@@ -294,6 +295,8 @@ export function BulkImportStudentsModal({
   const dupCount = previewRows.filter((r) => r.status === "duplicate").length;
   const errCount = previewRows.filter((r) => r.status === "error").length;
 
+  useModalBehavior(open, handleResetAndClose, submitting);
+
   if (!open) return null;
 
   async function handleDownloadTemplate() {
@@ -437,8 +440,12 @@ export function BulkImportStudentsModal({
       role="dialog"
       aria-modal="true"
       aria-labelledby="bulk-import-title"
+      onClick={() => !submitting && handleResetAndClose()}
     >
-      <div className="flex max-h-[92vh] w-full max-w-4xl flex-col rounded-xl border border-border bg-card shadow-lg">
+      <div
+        className="flex max-h-[92vh] w-full max-w-4xl flex-col rounded-xl border border-border bg-card shadow-lg"
+        onClick={(e) => e.stopPropagation()}
+      >
         <div className="flex items-center justify-between border-b border-border px-5 py-4">
           <div className="flex items-center gap-2.5">
             <FileSpreadsheet className="h-5 w-5 text-primary" aria-hidden="true" />

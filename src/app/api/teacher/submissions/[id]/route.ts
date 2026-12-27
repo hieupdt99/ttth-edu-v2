@@ -35,7 +35,7 @@ export async function GET(_request: Request, context: RouteContext) {
   const [
     { data: questions },
     { data: images },
-    { data: nextPendingRows },
+    { data: examSubmissionsList },
   ] = await Promise.all([
     admin
       .from("exam_questions")
@@ -53,13 +53,24 @@ export async function GET(_request: Request, context: RouteContext) {
       .order("order_index", { ascending: true }),
     admin
       .from("exam_submissions")
-      .select("id")
+      .select("id, status")
       .eq("exam_id", submission.exam_id)
-      .eq("status", "pending_essay")
-      .neq("id", id)
-      .order("submitted_at", { ascending: true })
-      .limit(1),
+      .order("submitted_at", { ascending: true }),
   ]);
+
+  const orderedSubs = examSubmissionsList ?? [];
+  const currentIdx = orderedSubs.findIndex((s) => s.id === id);
+  const prevSubmissionId = currentIdx > 0 ? orderedSubs[currentIdx - 1].id : null;
+  const nextSubmissionId =
+    currentIdx >= 0 && currentIdx < orderedSubs.length - 1
+      ? orderedSubs[currentIdx + 1].id
+      : null;
+  const pendingRemainingCount = orderedSubs.filter(
+    (s) => s.status === "pending_essay",
+  ).length;
+  const nextPendingSubmissionId =
+    orderedSubs.find((s) => s.status === "pending_essay" && s.id !== id)?.id ??
+    null;
 
   // Create Signed URLs in 1 batched call (1 hour) for private essay-submissions bucket
   const imageList = images ?? [];
@@ -142,7 +153,10 @@ export async function GET(_request: Request, context: RouteContext) {
     },
     questions: questions ?? [],
     essayImages: signedImages,
-    nextPendingSubmissionId: nextPendingRows?.[0]?.id ?? null,
+    nextPendingSubmissionId,
+    pendingRemainingCount,
+    prevSubmissionId,
+    nextSubmissionId,
   });
 }
 

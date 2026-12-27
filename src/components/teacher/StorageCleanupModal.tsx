@@ -2,6 +2,7 @@
 
 import { useEffect, useState } from "react";
 import { AlertTriangle, CheckCircle2, HardDrive, Loader2, Trash2, X } from "lucide-react";
+import { useModalBehavior } from "@/components/ui/useModalBehavior";
 import { formatBytes } from "./format";
 
 interface StorageStats {
@@ -61,6 +62,8 @@ export function StorageCleanupModal({
       void fetchStats();
     }
   }, [open]);
+
+  useModalBehavior(open, onClose, running);
 
   if (!open) return null;
 
@@ -122,8 +125,12 @@ export function StorageCleanupModal({
       role="dialog"
       aria-modal="true"
       aria-labelledby="storage-cleanup-title"
+      onClick={() => !running && onClose()}
     >
-      <div className="w-full max-w-lg rounded-xl border border-border bg-card shadow-lg">
+      <div
+        className="w-full max-w-lg rounded-xl border border-border bg-card shadow-lg"
+        onClick={(e) => e.stopPropagation()}
+      >
         <div className="flex items-center justify-between border-b border-border px-5 py-4">
           <div className="flex items-center gap-2.5">
             <HardDrive className="h-5 w-5 text-primary" aria-hidden="true" />
@@ -217,7 +224,7 @@ export function StorageCleanupModal({
                   onClick={() => setMode(opt.key)}
                   className={`rounded-lg border px-3 py-2 text-left text-xs font-medium transition-colors ${
                     mode === opt.key
-                      ? "border-secondary bg-sky-50 text-primary"
+                      ? "border-secondary bg-primary-soft text-primary"
                       : "border-border bg-card text-foreground hover:bg-muted"
                   }`}
                 >
@@ -281,7 +288,7 @@ export function StorageCleanupModal({
             type="button"
             disabled={running || loading}
             onClick={handleCleanup}
-            className="inline-flex items-center gap-2 rounded-lg bg-destructive px-4 py-2 text-sm font-medium text-white transition-colors hover:bg-red-700 disabled:opacity-60"
+            className="inline-flex items-center gap-2 rounded-lg bg-destructive px-4 py-2 text-sm font-medium text-white transition-colors hover:bg-destructive-hover disabled:opacity-60"
           >
             {running ? (
               <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />

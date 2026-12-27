@@ -1,9 +1,11 @@
 import { NextRequest, NextResponse } from "next/server";
 import { requireTeacher } from "@/lib/ai/auth";
 import {
+  LATEX_JSON_ESCAPE_RULE,
   runStructuredInteraction,
   toVietnameseAiError,
 } from "@/lib/ai/gemini";
+import { repairLatexJsonEscapes } from "@/lib/latex/repair";
 import {
   normalizeSolutionSteps,
   repairUnbalancedSteps,
@@ -71,7 +73,8 @@ const SPLIT_SYSTEM_INSTRUCTION = [
   '- `title` ngắn gọn tiếng Việt (vd "Bước 1: Tìm nghiệm đạo hàm", "Bước cuối: Kết luận"). `content` không lặp lại `title`.',
   '- Câu `true_false`: tách rõ từng mệnh đề `a)`, `b)`, `c)`, `d)` (vd `title`: "Mệnh đề a)".. "Mệnh đề d)", thêm "Phân tích đề bài" nếu có đoạn chung trước `a)`).',
   "- CẤM cắt ngang `$...$`, `$$...$$`, `\\(...\\)`, `\\[...\\]`, `\\left...\\right`, `\\begin{aligned}...\\end{aligned}`, `\\begin{tabular}...\\end{tabular}`, `<table>...</table>`.",
-  "- Giữ nguyên mọi ký hiệu LaTeX và giữ `<table>...</table>` trên 1 dòng trong bước chứa nó.",
+  "- Giữ nguyên 100% biểu thức Toán từ `raw_solution`, giữ `<table>...</table>` trên 1 dòng trong bước chứa nó.",
+  `- ${LATEX_JSON_ESCAPE_RULE}`,
   "- Giữ đúng `id` ngắn (`Q1`, `Q2`, ...).",
 ].join("\n");
 
@@ -107,6 +110,29 @@ function parseSplitQuestion(raw: unknown): SplitInputQuestion | null {
   };
 }
 
+function countUnescapedSingleDollars(text: string): number {
+  let count = 0;
+  for (let i = 0; i < text.length; i++) {
+    if (text[i] !== "$") continue;
+    let bs = 0;
+    for (let j = i - 1; j >= 0 && text[j] === "\\"; j--) bs++;
+    if (bs % 2 === 1) continue;
+    if (text[i + 1] === "$") {
+      i += 1;
+      continue;
+    }
+    count += 1;
+  }
+  return count;
+}
+
+function repairAndNormalizeAiSteps(rawSteps: unknown): SolutionStep[] {
+  return normalizeSolutionSteps(rawSteps).map((step) => ({
+    title: repairLatexJsonEscapes(step.title),
+    content: repairLatexJsonEscapes(step.content),
+  }));
+}
+
 function matchReturnedByShortId(
   chunk: SplitInputQuestion[],
   shortIds: string[],
@@ -126,14 +152,14 @@ function matchReturnedByShortId(
     const rawId = typeof item.id === "string" ? item.id.trim() : "";
     const mappedId = shortToOriginal.get(rawId.toUpperCase());
     if (mappedId && !matched.has(mappedId)) {
-      matched.set(mappedId, normalizeSolutionSteps(item.steps));
+      matched.set(mappedId, repairAndNormalizeAiSteps(item.steps));
     }
   }
 
   if (matched.size < chunk.length && returnedItems.length === chunk.length) {
     chunk.forEach((q, idx) => {
       if (!matched.has(q.id) && returnedItems[idx]) {
-        matched.set(q.id, normalizeSolutionSteps(returnedItems[idx].steps));
+        matched.set(q.id, repairAndNormalizeAiSteps(returnedItems[idx].steps));
       }
     });
   }
@@ -267,7 +293,13 @@ export async function POST(req: NextRequest) {
           aiSteps.length > 0
             ? repairUnbalancedSteps(aiSteps, q.raw_solution, q.type)
             : splitSolutionQuick(q.raw_solution, q.type);
-        resultMap.set(q.id, repaired);
+        const hasOddDollar = repaired.some(
+          (step) => countUnescapedSingleDollars(step.content) % 2 === 1,
+        );
+        resultMap.set(
+          q.id,
+          hasOddDollar ? splitSolutionQuick(q.raw_solution, q.type) : repaired,
+        );
       }
     }
 

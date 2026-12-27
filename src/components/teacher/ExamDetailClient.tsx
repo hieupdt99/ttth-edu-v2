@@ -32,6 +32,7 @@ import { ScoreDistributionChart } from "./charts/ScoreDistributionChart";
 import { WeakTopicsList } from "./charts/WeakTopicsList";
 import { EssayGradingModal } from "./EssayGradingModal";
 import { ConfirmDeleteModal } from "./ConfirmDeleteModal";
+import { useToast } from "@/components/ui/ToastProvider";
 
 type SortKey = "student_name" | "score_desc" | "score_asc" | "newest";
 
@@ -40,6 +41,7 @@ interface ExamDetailClientProps {
 }
 
 export function ExamDetailClient({ examId }: ExamDetailClientProps) {
+  const { toast } = useToast();
   const [data, setData] = useState<ExamStatsPayload | null>(null);
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
@@ -265,6 +267,7 @@ export function ExamDetailClient({ examId }: ExamDetailClientProps) {
     XLSX.utils.book_append_sheet(wb, weakSheet, "Top5KienThucYeu");
 
     XLSX.writeFile(wb, `thong_ke_${sanitizeFilename(data.exam.title)}.xlsx`);
+    toast.success("Đã xuất báo cáo thống kê Excel.");
   }
 
   async function handleConfirmDelete() {
@@ -281,6 +284,7 @@ export function ExamDetailClient({ examId }: ExamDetailClientProps) {
         return;
       }
       setDeleteTarget(null);
+      toast.success("Đã xóa bài nộp.");
       await loadStats(true);
     } catch {
       setError("Lỗi mạng khi xóa bài nộp.");
@@ -375,7 +379,7 @@ export function ExamDetailClient({ examId }: ExamDetailClientProps) {
             </p>
 
             <div className="flex flex-wrap items-center gap-2 pt-0.5">
-              <span className="inline-flex rounded-md bg-sky-50 px-2.5 py-1 text-xs font-medium text-secondary">
+              <span className="inline-flex rounded-md bg-secondary-soft px-2.5 py-1 text-xs font-medium text-secondary">
                 {exam.max_attempts
                   ? `Tối đa ${exam.max_attempts} lượt`
                   : "Không giới hạn lượt"}
@@ -453,7 +457,7 @@ export function ExamDetailClient({ examId }: ExamDetailClientProps) {
             <p className="text-[11px] font-semibold tracking-wider text-muted-foreground uppercase">
               Điểm TB (Hệ 10)
             </p>
-            <span className="rounded-lg bg-sky-50 p-1.5 text-secondary">
+            <span className="rounded-lg bg-secondary-soft p-1.5 text-secondary">
               <Award className="h-4 w-4" aria-hidden="true" />
             </span>
           </div>
@@ -806,7 +810,7 @@ export function ExamDetailClient({ examId }: ExamDetailClientProps) {
                     </td>
                     <td className="px-4 py-3 text-center">
                       <div className="flex flex-col items-center gap-0.5">
-                        <span className="inline-flex rounded-md border border-secondary/30 bg-sky-50 px-2.5 py-0.5 font-mono text-xs font-bold tabular-nums text-secondary">
+                        <span className="inline-flex rounded-md border border-secondary/30 bg-secondary-soft px-2.5 py-0.5 font-mono text-xs font-bold tabular-nums text-secondary">
                           {sub.score10.toFixed(2)} / 10
                         </span>
                         <span className="font-mono text-[11px] tabular-nums text-foreground">

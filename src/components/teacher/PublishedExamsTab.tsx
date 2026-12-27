@@ -21,6 +21,9 @@ import {
   fromDatetimeLocalValue,
   toDatetimeLocalValue,
 } from "./format";
+import { ConfirmDeleteModal } from "./ConfirmDeleteModal";
+import { useToast } from "@/components/ui/ToastProvider";
+import { useModalBehavior } from "@/components/ui/useModalBehavior";
 
 interface PublishedExamsTabProps {
   exams: ExamSummary[];
@@ -35,8 +38,10 @@ export function PublishedExamsTab({
   onExamDeleted,
   onOpenSubmissions,
 }: PublishedExamsTabProps) {
+  const { toast } = useToast();
   const [busyId, setBusyId] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [deleteTarget, setDeleteTarget] = useState<ExamSummary | null>(null);
 
   // Schedule modal state
   const [scheduleExam, setScheduleExam] = useState<ExamSummary | null>(null);
@@ -46,6 +51,12 @@ export function PublishedExamsTab({
   const [enableProctoring, setEnableProctoring] = useState(false);
   const [durationMinutes, setDurationMinutes] = useState("90");
   const [savingSchedule, setSavingSchedule] = useState(false);
+
+  useModalBehavior(
+    Boolean(scheduleExam),
+    () => setScheduleExam(null),
+    savingSchedule,
+  );
 
   function openScheduleModal(exam: ExamSummary) {
     setScheduleExam(exam);
@@ -93,8 +104,10 @@ export function PublishedExamsTab({
         },
       );
       setScheduleExam(null);
+      toast.success("Đã lưu cấu hình lịch mở/đóng & lượt làm.");
     } catch {
       setError("Lỗi mạng khi lưu cấu hình.");
+      toast.error("Lỗi mạng khi lưu cấu hình.");
     } finally {
       setSavingSchedule(false);
     }
@@ -119,16 +132,23 @@ export function PublishedExamsTab({
         return;
       }
       onExamUpdated(exam.id, data.exam ?? { status: nextStatus });
+      toast.success(
+        nextStatus === "closed"
+          ? `Đã đóng đề "${exam.title}".`
+          : `Đã mở lại đề "${exam.title}".`,
+      );
     } finally {
       setBusyId(null);
     }
   }
 
-  async function handleDelete(exam: ExamSummary) {
-    const ok = window.confirm(
-      `Xóa đề "${exam.title}" cùng toàn bộ ${exam.submission_counts.total} bài nộp?`,
-    );
-    if (!ok) return;
+  function handleDelete(exam: ExamSummary) {
+    setDeleteTarget(exam);
+  }
+
+  async function handleConfirmDelete() {
+    if (!deleteTarget) return;
+    const exam = deleteTarget;
     setBusyId(exam.id);
     setError(null);
     try {
@@ -137,10 +157,14 @@ export function PublishedExamsTab({
       });
       const data = (await res.json()) as { error?: string };
       if (!res.ok) {
-        setError(data.error || "Không thể xóa đề.");
+        const msg = data.error || "Không thể xóa đề.";
+        setError(msg);
+        toast.error(msg);
         return;
       }
       onExamDeleted(exam.id);
+      setDeleteTarget(null);
+      toast.success(`Đã xóa đề "${exam.title}".`);
     } finally {
       setBusyId(null);
     }
@@ -246,7 +270,7 @@ export function PublishedExamsTab({
                 {/* Right-side LƯỢT NỘP metric box */}
                 <Link
                   href={`/teacher/exams/${exam.id}`}
-                  className="flex w-24 shrink-0 flex-col items-center justify-center rounded-xl border border-border bg-background px-2 py-3 text-center transition-colors hover:border-secondary hover:bg-sky-50/40"
+                  className="flex w-24 shrink-0 flex-col items-center justify-center rounded-xl border border-border bg-background px-2 py-3 text-center transition-colors hover:border-secondary hover:bg-primary-soft/60"
                 >
                   <span className="text-[10px] font-semibold tracking-wider text-muted-foreground uppercase">
                     Lượt nộp
@@ -334,9 +358,11 @@ export function PublishedExamsTab({
           className="fixed inset-0 z-50 flex items-center justify-center bg-foreground/40 p-4"
           role="dialog"
           aria-modal="true"
+          onClick={() => !savingSchedule && setScheduleExam(null)}
         >
           <form
             onSubmit={handleSaveSchedule}
+            onClick={(e) => e.stopPropagation()}
             className="w-full max-w-md rounded-xl border border-border bg-card shadow-lg"
           >
             <div className="flex items-center justify-between border-b border-border px-5 py-4">
@@ -439,6 +465,19 @@ export function PublishedExamsTab({
           </form>
         </div>
       )}
+      <ConfirmDeleteModal
+        open={Boolean(deleteTarget)}
+        title="Xóa đề thi thử?"
+        description={
+          deleteTarget
+            ? `Xóa vĩnh viễn đề "${deleteTarget.title}" cùng toàn bộ ${deleteTarget.submission_counts.total} bài nộp? Hành động này không thể hoàn tác.`
+            : ""
+        }
+        confirmLabel="Xóa đề thi"
+        loading={Boolean(deleteTarget && busyId === deleteTarget.id)}
+        onCancel={() => setDeleteTarget(null)}
+        onConfirm={() => void handleConfirmDelete()}
+      />
     </div>
   );
 }

@@ -19,9 +19,13 @@ import {
 } from "lucide-react";
 import type { ClassWithCount, StudentWithClass } from "./types";
 import { BulkImportStudentsModal } from "./BulkImportStudentsModal";
+import { ConfirmDeleteModal } from "./ConfirmDeleteModal";
 import { formatDateTimeVi } from "./format";
+import { useToast } from "@/components/ui/ToastProvider";
+import { useModalBehavior } from "@/components/ui/useModalBehavior";
 
 export function StudentsManager() {
+  const { toast } = useToast();
   const [classes, setClasses] = useState<ClassWithCount[]>([]);
   const [students, setStudents] = useState<StudentWithClass[]>([]);
   const [loading, setLoading] = useState(true);
@@ -59,6 +63,26 @@ export function StudentsManager() {
 
   // Bulk import modal
   const [bulkOpen, setBulkOpen] = useState(false);
+
+  // Confirm delete modal (class or student)
+  const [deleteTarget, setDeleteTarget] = useState<
+    | { kind: "class"; item: ClassWithCount }
+    | { kind: "student"; item: StudentWithClass }
+    | null
+  >(null);
+  const [deleting, setDeleting] = useState(false);
+
+  useModalBehavior(
+    classModalOpen,
+    () => setClassModalOpen(false),
+    classSaving,
+  );
+  useModalBehavior(
+    studentModalOpen,
+    () => setStudentModalOpen(false),
+    stuSaving,
+  );
+  useModalBehavior(Boolean(pwStudent), () => setPwStudent(null), pwSaving);
 
   const loadAll = useCallback(async () => {
     setLoading(true);
@@ -203,40 +227,19 @@ export function StudentsManager() {
         }
       }
       setClassModalOpen(false);
-      setNotice(editingClass ? "Đã cập nhật lớp học." : "Đã tạo lớp mới.");
+      const msg = editingClass ? "Đã cập nhật lớp học." : "Đã tạo lớp mới.";
+      setNotice(msg);
+      toast.success(msg);
     } catch {
       setError("Lỗi mạng khi lưu lớp.");
+      toast.error("Lỗi mạng khi lưu lớp.");
     } finally {
       setClassSaving(false);
     }
   }
 
-  async function handleDeleteClass(cls: ClassWithCount) {
-    const ok = window.confirm(
-      `Xóa lớp "${cls.name}"? Học sinh trong lớp sẽ chuyển sang trạng thái chưa phân lớp.`,
-    );
-    if (!ok) return;
-    setError(null);
-    try {
-      const res = await fetch(`/api/teacher/classes/${cls.id}`, {
-        method: "DELETE",
-      });
-      const data = (await res.json()) as { error?: string };
-      if (!res.ok) {
-        setError(data.error || "Không thể xóa lớp.");
-        return;
-      }
-      setClasses((prev) => prev.filter((c) => c.id !== cls.id));
-      setStudents((prev) =>
-        prev.map((s) =>
-          s.class_id === cls.id ? { ...s, class_id: null, class: null } : s,
-        ),
-      );
-      if (classFilter === cls.id) setClassFilter("all");
-      setNotice(`Đã xóa lớp "${cls.name}".`);
-    } catch {
-      setError("Lỗi mạng khi xóa lớp.");
-    }
+  function handleDeleteClass(cls: ClassWithCount) {
+    setDeleteTarget({ kind: "class", item: cls });
   }
 
   function openCreateStudent() {
@@ -305,6 +308,7 @@ export function StudentsManager() {
           }
         }
         setNotice("Đã cập nhật thông tin học sinh.");
+        toast.success("Đã cập nhật thông tin học sinh.");
       } else {
         const res = await fetch("/api/teacher/students", {
           method: "POST",
@@ -337,7 +341,9 @@ export function StudentsManager() {
             );
           }
         }
-        setNotice(`Đã tạo tài khoản học sinh "${stuUsername.trim()}".`);
+        const msg = `Đã tạo tài khoản học sinh "${stuUsername.trim()}".`;
+        setNotice(msg);
+        toast.success(msg);
       }
       setStudentModalOpen(false);
     } catch {
@@ -369,13 +375,14 @@ export function StudentsManager() {
           s.id === stu.id ? (data.student ?? { ...s, is_locked: nextLocked }) : s,
         ),
       );
-      setNotice(
-        nextLocked
-          ? `Đã khóa tài khoản "${stu.username}".`
-          : `Đã mở khóa tài khoản "${stu.username}".`,
-      );
+      const msg = nextLocked
+        ? `Đã khóa tài khoản "${stu.username}".`
+        : `Đã mở khóa tài khoản "${stu.username}".`;
+      setNotice(msg);
+      toast.success(msg);
     } catch {
       setError("Lỗi mạng khi cập nhật trạng thái.");
+      toast.error("Lỗi mạng khi cập nhật trạng thái.");
     }
   }
 
@@ -395,44 +402,83 @@ export function StudentsManager() {
         setError(data.error || "Không thể đặt lại mật khẩu.");
         return;
       }
+      const msg = `Đã đặt lại mật khẩu cho "${pwStudent.username}".`;
       setPwStudent(null);
       setNewPassword("");
-      setNotice(`Đã đặt lại mật khẩu cho "${pwStudent.username}".`);
+      setNotice(msg);
+      toast.success(msg);
     } catch {
       setError("Lỗi mạng khi đặt lại mật khẩu.");
+      toast.error("Lỗi mạng khi đặt lại mật khẩu.");
     } finally {
       setPwSaving(false);
     }
   }
 
-  async function handleDeleteStudent(stu: StudentWithClass) {
-    const ok = window.confirm(
-      `Xóa vĩnh viễn tài khoản "${stu.full_name}" (${stu.username ?? ""}) cùng toàn bộ bài nộp của học sinh này?`,
-    );
-    if (!ok) return;
+  function handleDeleteStudent(stu: StudentWithClass) {
+    setDeleteTarget({ kind: "student", item: stu });
+  }
+
+  async function handleConfirmDelete() {
+    if (!deleteTarget) return;
+    setDeleting(true);
     setError(null);
     try {
-      const res = await fetch(`/api/teacher/students/${stu.id}`, {
-        method: "DELETE",
-      });
-      const data = (await res.json()) as { error?: string };
-      if (!res.ok) {
-        setError(data.error || "Không thể xóa học sinh.");
-        return;
-      }
-      setStudents((prev) => prev.filter((s) => s.id !== stu.id));
-      if (stu.class_id) {
-        setClasses((prev) =>
-          prev.map((c) =>
-            c.id === stu.class_id
-              ? { ...c, student_count: Math.max(0, c.student_count - 1) }
-              : c,
+      if (deleteTarget.kind === "class") {
+        const cls = deleteTarget.item;
+        const res = await fetch(`/api/teacher/classes/${cls.id}`, {
+          method: "DELETE",
+        });
+        const data = (await res.json()) as { error?: string };
+        if (!res.ok) {
+          const msg = data.error || "Không thể xóa lớp.";
+          setError(msg);
+          toast.error(msg);
+          return;
+        }
+        setClasses((prev) => prev.filter((c) => c.id !== cls.id));
+        setStudents((prev) =>
+          prev.map((s) =>
+            s.class_id === cls.id ? { ...s, class_id: null, class: null } : s,
           ),
         );
+        if (classFilter === cls.id) setClassFilter("all");
+        const msg = `Đã xóa lớp "${cls.name}".`;
+        setNotice(msg);
+        toast.success(msg);
+      } else {
+        const stu = deleteTarget.item;
+        const res = await fetch(`/api/teacher/students/${stu.id}`, {
+          method: "DELETE",
+        });
+        const data = (await res.json()) as { error?: string };
+        if (!res.ok) {
+          const msg = data.error || "Không thể xóa học sinh.";
+          setError(msg);
+          toast.error(msg);
+          return;
+        }
+        setStudents((prev) => prev.filter((s) => s.id !== stu.id));
+        if (stu.class_id) {
+          setClasses((prev) =>
+            prev.map((c) =>
+              c.id === stu.class_id
+                ? { ...c, student_count: Math.max(0, c.student_count - 1) }
+                : c,
+            ),
+          );
+        }
+        const msg = `Đã xóa học sinh "${stu.full_name}".`;
+        setNotice(msg);
+        toast.success(msg);
       }
-      setNotice(`Đã xóa học sinh "${stu.full_name}".`);
+      setDeleteTarget(null);
     } catch {
-      setError("Lỗi mạng khi xóa học sinh.");
+      const msg = "Lỗi mạng khi xóa dữ liệu.";
+      setError(msg);
+      toast.error(msg);
+    } finally {
+      setDeleting(false);
     }
   }
 
@@ -462,6 +508,7 @@ export function StudentsManager() {
     ];
     XLSX.utils.book_append_sheet(wb, ws, "DanhSachHocSinh");
     XLSX.writeFile(wb, "danh_sach_hoc_sinh_ttth.xlsx");
+    toast.success("Đã xuất danh sách học sinh Excel.");
   }
 
   return (
@@ -540,7 +587,7 @@ export function StudentsManager() {
             onClick={() => setClassFilter("all")}
             className={`inline-flex items-center gap-1.5 rounded-lg border px-3 py-1.5 text-xs font-medium transition-colors ${
               classFilter === "all"
-                ? "border-secondary bg-sky-50 text-primary"
+                ? "border-secondary bg-primary-soft text-primary"
                 : "border-border bg-card text-foreground hover:bg-muted"
             }`}
           >
@@ -555,7 +602,7 @@ export function StudentsManager() {
               key={cls.id}
               className={`inline-flex items-center gap-1 rounded-lg border px-2.5 py-1.5 text-xs transition-colors ${
                 classFilter === cls.id
-                  ? "border-secondary bg-sky-50 text-primary"
+                  ? "border-secondary bg-primary-soft text-primary"
                   : "border-border bg-card text-foreground"
               }`}
             >
@@ -597,7 +644,7 @@ export function StudentsManager() {
               onClick={() => setClassFilter("none")}
               className={`inline-flex items-center gap-1.5 rounded-lg border px-3 py-1.5 text-xs font-medium transition-colors ${
                 classFilter === "none"
-                  ? "border-secondary bg-sky-50 text-primary"
+                  ? "border-secondary bg-primary-soft text-primary"
                   : "border-border bg-card text-muted-foreground hover:bg-muted"
               }`}
             >
@@ -725,7 +772,7 @@ export function StudentsManager() {
                           href={`/teacher/students/${stu.id}`}
                           title="Xem tiến độ"
                           aria-label={`Xem tiến độ ${stu.full_name}`}
-                          className="inline-flex items-center gap-1 rounded-lg px-2 py-1.5 text-xs font-medium text-secondary hover:bg-sky-50"
+                          className="inline-flex items-center gap-1 rounded-lg px-2 py-1.5 text-xs font-medium text-secondary hover:bg-primary-soft"
                         >
                           <TrendingUp className="h-3.5 w-3.5" aria-hidden="true" />
                           <span className="hidden xl:inline">Xem tiến độ</span>
@@ -797,9 +844,11 @@ export function StudentsManager() {
           className="fixed inset-0 z-50 flex items-center justify-center bg-foreground/40 p-4"
           role="dialog"
           aria-modal="true"
+          onClick={() => !classSaving && setClassModalOpen(false)}
         >
           <form
             onSubmit={handleSaveClass}
+            onClick={(e) => e.stopPropagation()}
             className="w-full max-w-md rounded-xl border border-border bg-card shadow-lg"
           >
             <div className="flex items-center justify-between border-b border-border px-5 py-4">
@@ -875,9 +924,11 @@ export function StudentsManager() {
           className="fixed inset-0 z-50 flex items-center justify-center bg-foreground/40 p-4"
           role="dialog"
           aria-modal="true"
+          onClick={() => !stuSaving && setStudentModalOpen(false)}
         >
           <form
             onSubmit={handleSaveStudent}
+            onClick={(e) => e.stopPropagation()}
             className="w-full max-w-md rounded-xl border border-border bg-card shadow-lg"
           >
             <div className="flex items-center justify-between border-b border-border px-5 py-4">
@@ -983,9 +1034,11 @@ export function StudentsManager() {
           className="fixed inset-0 z-50 flex items-center justify-center bg-foreground/40 p-4"
           role="dialog"
           aria-modal="true"
+          onClick={() => !pwSaving && setPwStudent(null)}
         >
           <form
             onSubmit={handleResetPassword}
+            onClick={(e) => e.stopPropagation()}
             className="w-full max-w-sm rounded-xl border border-border bg-card shadow-lg"
           >
             <div className="flex items-center justify-between border-b border-border px-5 py-4">
@@ -1091,6 +1144,29 @@ export function StudentsManager() {
             );
           }
         }}
+      />
+      <ConfirmDeleteModal
+        open={Boolean(deleteTarget)}
+        title={
+          deleteTarget?.kind === "class"
+            ? `Xóa lớp "${deleteTarget.item.name}"?`
+            : deleteTarget?.kind === "student"
+              ? `Xóa học sinh "${deleteTarget.item.full_name}"?`
+              : "Xóa dữ liệu?"
+        }
+        description={
+          deleteTarget?.kind === "class"
+            ? `Học sinh trong lớp "${deleteTarget.item.name}" sẽ chuyển sang trạng thái chưa phân lớp.`
+            : deleteTarget?.kind === "student"
+              ? `Xóa vĩnh viễn tài khoản "${deleteTarget.item.full_name}" (${deleteTarget.item.username ?? ""}) cùng toàn bộ bài nộp của học sinh này?`
+              : ""
+        }
+        confirmLabel={
+          deleteTarget?.kind === "class" ? "Xóa lớp" : "Xóa học sinh"
+        }
+        loading={deleting}
+        onCancel={() => setDeleteTarget(null)}
+        onConfirm={() => void handleConfirmDelete()}
       />
     </div>
   );

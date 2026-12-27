@@ -15,6 +15,7 @@ import {
   X,
 } from "lucide-react";
 import { createClient } from "@/lib/supabase/client";
+import { useModalBehavior } from "@/components/ui/useModalBehavior";
 import {
   compressImageToBlob,
   formatFileSize,
@@ -68,10 +69,24 @@ export function EssayImageUploader({
   const cameraInputRef = useRef<HTMLInputElement | null>(null);
   const galleryInputRef = useRef<HTMLInputElement | null>(null);
   const [rotatingId, setRotatingId] = useState<string | null>(null);
+  const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
+  const confirmDeleteTimerRef = useRef<ReturnType<typeof setTimeout> | null>(
+    null,
+  );
   const [formatError, setFormatError] = useState<string | null>(null);
   const [previewImage, setPreviewImage] = useState<UploadedEssayImage | null>(
     null,
   );
+
+  useModalBehavior(Boolean(previewImage), () => setPreviewImage(null));
+
+  useEffect(() => {
+    return () => {
+      if (confirmDeleteTimerRef.current) {
+        clearTimeout(confirmDeleteTimerRef.current);
+      }
+    };
+  }, []);
 
   // Lắng nghe sự kiện `cancel` gốc khi HS đóng trình chọn ảnh mà không chọn file
   useEffect(() => {
@@ -314,6 +329,26 @@ export function EssayImageUploader({
     }
   }
 
+  function handleDeleteClick(image: UploadedEssayImage) {
+    if (confirmDeleteId === image.localId) {
+      if (confirmDeleteTimerRef.current) {
+        clearTimeout(confirmDeleteTimerRef.current);
+        confirmDeleteTimerRef.current = null;
+      }
+      setConfirmDeleteId(null);
+      void handleDelete(image);
+      return;
+    }
+    setConfirmDeleteId(image.localId);
+    if (confirmDeleteTimerRef.current) {
+      clearTimeout(confirmDeleteTimerRef.current);
+    }
+    confirmDeleteTimerRef.current = setTimeout(() => {
+      setConfirmDeleteId(null);
+      confirmDeleteTimerRef.current = null;
+    }, 4000);
+  }
+
   async function handleDelete(image: UploadedEssayImage) {
     onImagesChange(questionId, (prev) =>
       prev.filter((img) => img.localId !== image.localId),
@@ -404,7 +439,7 @@ export function EssayImageUploader({
       )}
 
       {images.length > 0 && (
-        <div className="grid grid-cols-2 gap-3 sm:grid-cols-3">
+        <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 md:grid-cols-3">
           {images.map((img, idx) => (
             <div
               key={img.localId}
@@ -487,15 +522,15 @@ export function EssayImageUploader({
                   </p>
                 )}
 
-                <div className="flex items-center gap-1">
+                <div className="flex items-center gap-2 pt-0.5">
                   {img.status === "error" && img.blob ? (
                     <button
                       type="button"
                       onClick={() => handleRetry(img)}
                       disabled={disabled}
-                      className="inline-flex flex-1 items-center justify-center gap-1 rounded-md border border-border bg-card px-2 py-1 text-xs font-medium text-foreground hover:bg-muted disabled:opacity-50"
+                      className="inline-flex min-h-[40px] flex-1 items-center justify-center gap-1.5 rounded-md border border-border bg-card px-3 py-2 text-xs font-medium text-foreground hover:bg-muted disabled:opacity-50"
                     >
-                      <RefreshCw className="h-3 w-3" aria-hidden="true" />
+                      <RefreshCw className="h-3.5 w-3.5" aria-hidden="true" />
                       Thử lại
                     </button>
                   ) : (
@@ -509,11 +544,11 @@ export function EssayImageUploader({
                         img.status === "compressing" ||
                         img.status === "uploading"
                       }
-                      className="inline-flex flex-1 items-center justify-center gap-1 rounded-md border border-border bg-card px-2 py-1 text-xs font-medium text-foreground hover:bg-muted disabled:opacity-50"
+                      className="inline-flex min-h-[40px] flex-1 items-center justify-center gap-1.5 rounded-md border border-border bg-card px-3 py-2 text-xs font-medium text-foreground hover:bg-muted disabled:opacity-50"
                       title="Xoay ảnh 90°"
                     >
                       <RotateCw
-                        className={`h-3 w-3 ${rotatingId === img.localId ? "animate-spin" : ""}`}
+                        className={`h-3.5 w-3.5 ${rotatingId === img.localId ? "animate-spin" : ""}`}
                         aria-hidden="true"
                       />
                       Xoay 90°
@@ -522,13 +557,28 @@ export function EssayImageUploader({
 
                   <button
                     type="button"
-                    onClick={() => handleDelete(img)}
+                    onClick={() => handleDeleteClick(img)}
                     disabled={disabled}
-                    className="inline-flex items-center justify-center rounded-md border border-border bg-card p-1 text-destructive hover:bg-destructive-soft disabled:opacity-50"
-                    aria-label={`Xóa ảnh trang ${idx + 1}`}
-                    title="Xóa ảnh"
+                    className={`inline-flex min-h-[40px] min-w-[40px] items-center justify-center gap-1 rounded-md border px-2.5 py-2 text-xs font-medium transition-colors disabled:opacity-50 ${
+                      confirmDeleteId === img.localId
+                        ? "border-destructive bg-destructive text-white hover:opacity-90"
+                        : "border-border bg-card text-destructive hover:bg-destructive-soft"
+                    }`}
+                    aria-label={
+                      confirmDeleteId === img.localId
+                        ? `Xác nhận xóa ảnh trang ${idx + 1}`
+                        : `Xóa ảnh trang ${idx + 1}`
+                    }
+                    title={
+                      confirmDeleteId === img.localId
+                        ? "Bấm lần nữa để xóa"
+                        : "Xóa ảnh"
+                    }
                   >
-                    <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
+                    <Trash2 className="h-4 w-4 shrink-0" aria-hidden="true" />
+                    {confirmDeleteId === img.localId && (
+                      <span className="whitespace-nowrap">Xóa?</span>
+                    )}
                   </button>
                 </div>
               </div>
@@ -556,7 +606,7 @@ export function EssayImageUploader({
               <button
                 type="button"
                 onClick={() => setPreviewImage(null)}
-                className="inline-flex h-8 w-8 items-center justify-center rounded-lg border border-border text-foreground hover:bg-muted"
+                className="inline-flex h-10 w-10 items-center justify-center rounded-lg border border-border text-foreground hover:bg-muted"
                 aria-label="Đóng xem trước"
               >
                 <X className="h-4 w-4" aria-hidden="true" />

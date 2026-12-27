@@ -35,20 +35,26 @@ export default async function TeacherDashboardPage() {
     {
       label: "Lớp / Học sinh",
       value: `${classCount ?? 0} / ${studentCount ?? 0}`,
+      href: "/teacher/students",
       icon: Users,
       tone: "text-primary bg-muted",
+      highlight: false,
     },
     {
       label: "Đề thi thử",
       value: String(examCount ?? 0),
+      href: "/teacher/exams?tab=published",
       icon: FileText,
-      tone: "text-secondary bg-sky-50",
+      tone: "text-secondary bg-secondary-soft",
+      highlight: false,
     },
     {
       label: "Bài chờ chấm tự luận",
       value: String(pendingCount ?? 0),
+      href: "/teacher/exams?tab=submissions&status=pending_essay",
       icon: ClipboardCheck,
       tone: "text-warning bg-warning-soft",
+      highlight: (pendingCount ?? 0) > 0,
     },
   ];
 
@@ -68,9 +74,12 @@ export default async function TeacherDashboardPage() {
         {stats.map((stat) => {
           const Icon = stat.icon;
           return (
-            <div
+            <Link
               key={stat.label}
-              className="rounded-xl border border-border bg-card p-5"
+              href={stat.href}
+              className={`group rounded-xl border bg-card p-5 transition-colors hover:border-secondary ${
+                stat.highlight ? "border-warning/50" : "border-border"
+              }`}
             >
               <div className="flex items-center justify-between">
                 <p className="text-xs font-medium text-muted-foreground">
@@ -80,10 +89,16 @@ export default async function TeacherDashboardPage() {
                   <Icon className="h-4 w-4" aria-hidden="true" />
                 </span>
               </div>
-              <p className="mt-3 font-mono text-2xl font-semibold tabular-nums text-foreground">
-                {stat.value}
-              </p>
-            </div>
+              <div className="mt-3 flex items-end justify-between gap-2">
+                <p className="font-mono text-2xl font-semibold tabular-nums text-foreground">
+                  {stat.value}
+                </p>
+                <ArrowRight
+                  className="mb-1 h-4 w-4 text-muted-foreground/70 transition-transform group-hover:translate-x-0.5 group-hover:text-secondary"
+                  aria-hidden="true"
+                />
+              </div>
+            </Link>
           );
         })}
 

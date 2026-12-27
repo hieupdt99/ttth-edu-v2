@@ -22,6 +22,7 @@ import { ScoreProgressChart } from "./charts/ScoreProgressChart";
 import { WeakTopicsList } from "./charts/WeakTopicsList";
 import { EssayGradingModal } from "./EssayGradingModal";
 import { ConfirmDeleteModal } from "./ConfirmDeleteModal";
+import { useToast } from "@/components/ui/ToastProvider";
 
 type TimeRange = "7d" | "30d" | "all";
 
@@ -36,6 +37,7 @@ interface StudentDetailClientProps {
 }
 
 export function StudentDetailClient({ studentId }: StudentDetailClientProps) {
+  const { toast } = useToast();
   const [range, setRange] = useState<TimeRange>("all");
   const [data, setData] = useState<StudentAnalyticsPayload | null>(null);
   const [loading, setLoading] = useState(true);
@@ -95,6 +97,7 @@ export function StudentDetailClient({ studentId }: StudentDetailClientProps) {
         return;
       }
       setDeleteTarget(null);
+      toast.success("Đã xóa bài nộp.");
       await loadAnalytics(range);
     } catch {
       setError("Lỗi mạng khi xóa bài nộp.");
@@ -210,7 +213,7 @@ export function StudentDetailClient({ studentId }: StudentDetailClientProps) {
                 <p className="text-[11px] font-semibold tracking-wider text-muted-foreground uppercase">
                   ĐTB thi thử (Hệ 10)
                 </p>
-                <span className="rounded-lg bg-sky-50 p-2 text-secondary">
+                <span className="rounded-lg bg-secondary-soft p-2 text-secondary">
                   <Award className="h-4 w-4" aria-hidden="true" />
                 </span>
               </div>
@@ -381,7 +384,7 @@ export function StudentDetailClient({ studentId }: StudentDetailClientProps) {
                           </div>
                         </td>
                         <td className="px-4 py-3 text-center">
-                          <span className="inline-flex rounded-md border border-secondary/30 bg-sky-50 px-2.5 py-0.5 font-mono text-xs font-bold tabular-nums text-secondary">
+                          <span className="inline-flex rounded-md border border-secondary/30 bg-secondary-soft px-2.5 py-0.5 font-mono text-xs font-bold tabular-nums text-secondary">
                             {sub.score10.toFixed(2)} / 10
                           </span>
                         </td>

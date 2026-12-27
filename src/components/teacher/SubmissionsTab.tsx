@@ -12,10 +12,12 @@ import {
 import type { ClassWithCount, ExamSummary, SubmissionListItem } from "./types";
 import { formatDateTimeVi, sanitizeFilename } from "./format";
 import { StorageCleanupModal } from "./StorageCleanupModal";
+import { useToast } from "@/components/ui/ToastProvider";
 
 interface SubmissionsTabProps {
   exams: ExamSummary[];
   initialExamId?: string;
+  initialStatus?: "pending_essay" | "graded";
   onOpenGrade: (submissionId: string) => void;
   refreshToken: number;
 }
@@ -23,14 +25,16 @@ interface SubmissionsTabProps {
 export function SubmissionsTab({
   exams,
   initialExamId,
+  initialStatus,
   onOpenGrade,
   refreshToken,
 }: SubmissionsTabProps) {
+  const { toast } = useToast();
   const [classes, setClasses] = useState<ClassWithCount[]>([]);
   const [submissions, setSubmissions] = useState<SubmissionListItem[]>([]);
   const [examFilter, setExamFilter] = useState(initialExamId || "all");
   const [classFilter, setClassFilter] = useState("all");
-  const [statusFilter, setStatusFilter] = useState("all");
+  const [statusFilter, setStatusFilter] = useState(initialStatus || "all");
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [cleanupOpen, setCleanupOpen] = useState(false);
@@ -38,6 +42,10 @@ export function SubmissionsTab({
   useEffect(() => {
     if (initialExamId) setExamFilter(initialExamId);
   }, [initialExamId]);
+
+  useEffect(() => {
+    if (initialStatus) setStatusFilter(initialStatus);
+  }, [initialStatus]);
 
   // Load classes once on mount (instead of re-fetching on every filter change)
   useEffect(() => {
@@ -145,6 +153,7 @@ export function SubmissionsTab({
       : "bang_diem_bai_nop_ttth.xlsx";
     XLSX.utils.book_append_sheet(wb, ws, "BangDiem");
     XLSX.writeFile(wb, filename);
+    toast.success("Đã xuất bảng điểm Excel thành công.");
   }
 
   return (

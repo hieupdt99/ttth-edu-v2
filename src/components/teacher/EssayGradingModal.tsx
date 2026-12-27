@@ -1,10 +1,14 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   AlertTriangle,
   ArrowRight,
   CheckCircle2,
+  ChevronDown,
+  ChevronLeft,
+  ChevronRight,
+  ChevronUp,
   ClipboardList,
   Crop,
   ImageOff,
@@ -20,6 +24,9 @@ import {
   ZoomOut,
 } from "lucide-react";
 import { MathRenderer } from "@/components/math/MathRenderer";
+import { useToast } from "@/components/ui/ToastProvider";
+import { useModalBehavior } from "@/components/ui/useModalBehavior";
+import { ConfirmDeleteModal } from "./ConfirmDeleteModal";
 import {
   formatSolutionStepText,
   normalizeSolutionSteps,
@@ -55,6 +62,7 @@ export function EssayGradingModal({
   onSaved,
   onNavigateSubmission,
 }: EssayGradingModalProps) {
+  const { toast } = useToast();
   const [data, setData] = useState<SubmissionDetailPayload | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -68,6 +76,18 @@ export function EssayGradingModal({
   const [activeImageId, setActiveImageId] = useState<string>("");
   const [zoom, setZoom] = useState<number>(1);
   const [rotation, setRotation] = useState<number>(0);
+  const [rotatedDataUrls, setRotatedDataUrls] = useState<Record<string, string>>({});
+  const [isPanning, setIsPanning] = useState(false);
+  const imageScrollRef = useRef<HTMLDivElement | null>(null);
+  const panStartRef = useRef<{
+    x: number;
+    y: number;
+    scrollLeft: number;
+    scrollTop: number;
+  } | null>(null);
+
+  // Reference block collapsible state (persists across submissions for rapid grading)
+  const [showReference, setShowReference] = useState(true);
 
   // Canvas cropped preview per imageId
   const [croppedDataUrls, setCroppedDataUrls] = useState<Record<string, string>>({});
@@ -76,9 +96,17 @@ export function EssayGradingModal({
 
   // Grades state (editable local draft until teacher explicitly clicks Lưu)
   const [grades, setGrades] = useState<Record<string, EssayGradeItem>>({});
+  const [initialGradesSnapshot, setInitialGradesSnapshot] = useState<string>("");
   const [aiDrafts, setAiDrafts] = useState<Record<string, EssayGradeDraft>>({});
   const [aiGrading, setAiGrading] = useState(false);
   const [saving, setSaving] = useState(false);
+
+  // Unsaved changes guard when closing or switching submissions
+  const [pendingNavAction, setPendingNavAction] = useState<
+    | { type: "close" }
+    | { type: "navigate"; id: string }
+    | null
+  >(null);
 
   const loadSubmission = useCallback(async (id: string) => {
     setLoading(true);
@@ -123,6 +151,15 @@ export function EssayGradingModal({
         }
       }
       setGrades(initGrades);
+      setInitialGradesSnapshot(
+        JSON.stringify(
+          essayQs.map((q) => ({
+            id: q.id,
+            score: Number(initGrades[q.id]?.score ?? 0),
+            feedback: initGrades[q.id]?.feedback ?? "",
+          })),
+        ),
+      );
       setAiDrafts(initDrafts);
     } catch (err) {
       setError(err instanceof Error ? err.message : "Lỗi tải bài nộp.");
@@ -171,6 +208,237 @@ export function EssayGradingModal({
       ),
     [essayQuestions, grades],
   );
+
+  const isDirty = useMemo(() => {
+    if (!initialGradesSnapshot || essayQuestions.length === 0) return false;
+    const currentSnap = JSON.stringify(
+      essayQuestions.map((q) => ({
+        id: q.id,
+        score: Number(grades[q.id]?.score ?? 0),
+        feedback: grades[q.id]?.feedback ?? "",
+      })),
+    );
+    return currentSnap !== initialGradesSnapshot;
+  }, [essayQuestions, grades, initialGradesSnapshot]);
+
+  const requestClose = useCallback(() => {
+    if (saving) return;
+    if (isDirty) {
+      setPendingNavAction({ type: "close" });
+      return;
+    }
+    onClose();
+  }, [isDirty, onClose, saving]);
+
+  const requestNavigate = useCallback(
+    (nextId: string) => {
+      if (saving || !nextId) return;
+      if (isDirty) {
+        setPendingNavAction({ type: "navigate", id: nextId });
+        return;
+      }
+      onNavigateSubmission(nextId);
+    },
+    [isDirty, onNavigateSubmission, saving],
+  );
+
+  useModalBehavior(
+    Boolean(submissionId),
+    requestClose,
+    saving || Boolean(pendingNavAction),
+  );
+
+  const activeImageCroppedUrl = activeImage
+    ? croppedDataUrls[activeImage.id]
+    : undefined;
+  const showingOriginal = activeImage
+    ? Boolean(showOriginalMap[activeImage.id])
+    : true;
+  const baseDisplayedImageUrl =
+    activeImageCroppedUrl && !showingOriginal
+      ? activeImageCroppedUrl
+      : activeImage?.signed_url ?? null;
+
+  // Offscreen canvas rotation so 90°/270° rectangular images never clip into negative scroll space
+  const rotatedKey =
+    baseDisplayedImageUrl && rotation !== 0
+      ? `${baseDisplayedImageUrl}::${rotation}`
+      : "";
+  const rotatedUrlForCurrent = rotatedKey
+    ? rotatedDataUrls[rotatedKey] ?? null
+    : null;
+
+  useEffect(() => {
+    if (!submissionId || !baseDisplayedImageUrl || rotation === 0) return;
+    const cacheKey = `${baseDisplayedImageUrl}::${rotation}`;
+    if (rotatedDataUrls[cacheKey]) return;
+
+    let cancelled = false;
+    const img = new Image();
+    img.crossOrigin = "anonymous";
+    img.onload = () => {
+      if (cancelled) return;
+      try {
+        const canvas = document.createElement("canvas");
+        const swap = rotation === 90 || rotation === 270;
+        canvas.width = swap ? img.naturalHeight : img.naturalWidth;
+        canvas.height = swap ? img.naturalWidth : img.naturalHeight;
+        const ctx = canvas.getContext("2d");
+        if (!ctx) return;
+        ctx.translate(canvas.width / 2, canvas.height / 2);
+        ctx.rotate((rotation * Math.PI) / 180);
+        ctx.drawImage(img, -img.naturalWidth / 2, -img.naturalHeight / 2);
+        const dataUrl = canvas.toDataURL("image/webp", 0.9);
+        if (!cancelled) {
+          setRotatedDataUrls((prev) => ({ ...prev, [cacheKey]: dataUrl }));
+        }
+      } catch {
+        // Fallback gracefully to CSS transform if canvas export fails
+      }
+    };
+    img.src = baseDisplayedImageUrl;
+    return () => {
+      cancelled = true;
+    };
+  }, [submissionId, baseDisplayedImageUrl, rotation, rotatedDataUrls]);
+
+  const handleSave = useCallback(
+    async (goNext: boolean) => {
+      if (!data) return;
+      setSaving(true);
+      setError(null);
+      setNotice(null);
+
+      const payloadGrades: Record<
+        string,
+        { score: number; feedback: string; aiDraft?: EssayGradeDraft }
+      > = {};
+      for (const q of essayQuestions) {
+        payloadGrades[q.id] = {
+          score: Number(grades[q.id]?.score ?? 0),
+          feedback: grades[q.id]?.feedback ?? "",
+          ...(aiDrafts[q.id] ? { aiDraft: aiDrafts[q.id] } : {}),
+        };
+      }
+
+      try {
+        const res = await fetch(
+          `/api/teacher/submissions/${data.submission.id}/grade`,
+          {
+            method: "PATCH",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              essayGrades: payloadGrades,
+              markGraded: true,
+            }),
+          },
+        );
+        const json = (await res.json()) as { error?: string };
+        if (!res.ok) {
+          const msg = json.error || "Không thể lưu điểm tự luận.";
+          setError(msg);
+          toast.error(msg);
+          return;
+        }
+        setInitialGradesSnapshot(
+          JSON.stringify(
+            essayQuestions.map((q) => ({
+              id: q.id,
+              score: Number(grades[q.id]?.score ?? 0),
+              feedback: grades[q.id]?.feedback ?? "",
+            })),
+          ),
+        );
+        onSaved();
+
+        if (goNext && data.nextPendingSubmissionId) {
+          toast.success("Đã lưu điểm. Đang mở bài chờ chấm tiếp theo...");
+          onNavigateSubmission(data.nextPendingSubmissionId);
+        } else {
+          toast.success("Đã lưu điểm tự luận thành công.");
+          setNotice("Đã lưu điểm tự luận thành công.");
+          setData((prev) =>
+            prev
+              ? {
+                  ...prev,
+                  submission: {
+                    ...prev.submission,
+                    status: "graded",
+                    essay_score: Number(currentTotalEssayScore.toFixed(2)),
+                    total_score: Number(
+                      (
+                        prev.submission.auto_score + currentTotalEssayScore
+                      ).toFixed(2),
+                    ),
+                  },
+                }
+              : null,
+          );
+        }
+      } catch {
+        const msg = "Lỗi mạng khi lưu điểm.";
+        setError(msg);
+        toast.error(msg);
+      } finally {
+        setSaving(false);
+      }
+    },
+    [
+      aiDrafts,
+      currentTotalEssayScore,
+      data,
+      essayQuestions,
+      grades,
+      onNavigateSubmission,
+      onSaved,
+      toast,
+    ],
+  );
+
+  // Keyboard shortcuts: Ctrl+S (save), Ctrl+Enter (save & next), R (rotate), +/- (zoom), 0 (reset)
+  useEffect(() => {
+    if (!submissionId || pendingNavAction) return;
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "s") {
+        if (essayQuestions.length === 0 || saving) return;
+        e.preventDefault();
+        void handleSave(false);
+        return;
+      }
+      if ((e.ctrlKey || e.metaKey) && e.key === "Enter") {
+        if (essayQuestions.length === 0 || saving) return;
+        e.preventDefault();
+        void handleSave(Boolean(data?.nextPendingSubmissionId));
+        return;
+      }
+      const tag = (e.target as HTMLElement | null)?.tagName;
+      if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") return;
+
+      if (e.key === "r" || e.key === "R") {
+        e.preventDefault();
+        setRotation((r) => (r + 90) % 360);
+      } else if (e.key === "+" || e.key === "=") {
+        e.preventDefault();
+        setZoom((z) => Math.min(3, Number((z + 0.25).toFixed(2))));
+      } else if (e.key === "-") {
+        e.preventDefault();
+        setZoom((z) => Math.max(0.5, Number((z - 0.25).toFixed(2))));
+      } else if (e.key === "0") {
+        e.preventDefault();
+        setZoom(1);
+        setRotation(0);
+      }
+    };
+    window.addEventListener("keydown", handleKeyDown);
+    return () => window.removeEventListener("keydown", handleKeyDown);
+  }, [
+    data?.nextPendingSubmissionId,
+    essayQuestions.length,
+    handleSave,
+    pendingNavAction,
+    saving,
+    submissionId,
+  ]);
 
   if (!submissionId) return null;
 
@@ -248,6 +516,7 @@ export function EssayGradingModal({
       setCroppedDataUrls((prev) => ({ ...prev, [activeImage.id]: croppedUrl }));
       setShowOriginalMap((prev) => ({ ...prev, [activeImage.id]: false }));
       setNotice("Đã cắt gọn ảnh bài làm trên Canvas.");
+      toast.success("Đã cắt gọn ảnh bài làm.");
     } catch (err) {
       setError(err instanceof Error ? err.message : "Lỗi cắt gọn ảnh.");
     } finally {
@@ -295,6 +564,7 @@ export function EssayGradingModal({
       // STRICTLY draft suggestion — never auto-applies or auto-saves!
       setAiDrafts((prev) => ({ ...prev, [activeQuestion.id]: json.draft! }));
       setNotice("AI đã tạo gợi ý chấm nháp. Bấm \"Áp dụng\" nếu bạn đồng ý.");
+      toast.info("AI đã tạo gợi ý điểm nháp.");
     } catch {
       setError("Lỗi kết nối khi gọi AI gợi ý chấm nháp.");
     } finally {
@@ -314,6 +584,7 @@ export function EssayGradingModal({
       },
     }));
     setNotice("Đã áp dụng điểm & nhận xét nháp vào ô chấm. Bấm \"Lưu điểm\" để ghi nhận.");
+    toast.info("Đã áp dụng gợi ý nháp. Hãy bấm Lưu điểm để ghi nhận.");
   }
 
   function updateScore(qid: string, maxPoints: number, val: string) {
@@ -348,83 +619,61 @@ export function EssayGradingModal({
     updateFeedback(qid, next);
   }
 
-  async function handleSave(goNext: boolean) {
-    if (!data) return;
-    setSaving(true);
-    setError(null);
-    setNotice(null);
-
-    const payloadGrades: Record<
-      string,
-      { score: number; feedback: string; aiDraft?: EssayGradeDraft }
-    > = {};
-    for (const q of essayQuestions) {
-      payloadGrades[q.id] = {
-        score: Number(grades[q.id]?.score ?? 0),
-        feedback: grades[q.id]?.feedback ?? "",
-        ...(aiDrafts[q.id] ? { aiDraft: aiDrafts[q.id] } : {}),
-      };
-    }
-
-    try {
-      const res = await fetch(`/api/teacher/submissions/${data.submission.id}/grade`, {
-        method: "PATCH",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          essayGrades: payloadGrades,
-          markGraded: true,
-        }),
-      });
-      const json = (await res.json()) as { error?: string };
-      if (!res.ok) {
-        setError(json.error || "Không thể lưu điểm tự luận.");
-        return;
-      }
-      onSaved();
-
-      if (goNext && data.nextPendingSubmissionId) {
-        onNavigateSubmission(data.nextPendingSubmissionId);
-      } else {
-        setNotice("Đã lưu điểm tự luận thành công.");
-        setData((prev) =>
-          prev
-            ? {
-                ...prev,
-                submission: {
-                  ...prev.submission,
-                  status: "graded",
-                  essay_score: Number(currentTotalEssayScore.toFixed(2)),
-                  total_score: Number(
-                    (prev.submission.auto_score + currentTotalEssayScore).toFixed(2),
-                  ),
-                },
-              }
-            : null,
-        );
-      }
-    } catch {
-      setError("Lỗi mạng khi lưu điểm.");
-    } finally {
-      setSaving(false);
-    }
-  }
-
   const activeDraft = activeQuestion ? aiDrafts[activeQuestion.id] : undefined;
   const activeGrade = activeQuestion
     ? grades[activeQuestion.id] ?? { score: 0, feedback: "" }
     : null;
-  const activeImageCroppedUrl = activeImage
-    ? croppedDataUrls[activeImage.id]
-    : undefined;
-  const showingOriginal = activeImage
-    ? Boolean(showOriginalMap[activeImage.id])
-    : true;
-  const displayedImageUrl =
-    activeImageCroppedUrl && !showingOriginal
-      ? activeImageCroppedUrl
-      : activeImage?.signed_url ?? null;
+  const displayedImageUrl = rotatedUrlForCurrent ?? baseDisplayedImageUrl;
+  const useFallbackCssRotation = rotation !== 0 && !rotatedUrlForCurrent;
 
   const activeSteps = normalizeSolutionSteps(activeQuestion?.solution_steps);
+
+  const quickScoreOptions = useMemo(() => {
+    if (!activeQuestion) return [];
+    const maxPts = Number(activeQuestion.max_points ?? 1);
+    if (!Number.isFinite(maxPts) || maxPts <= 0) return [0];
+    const step = maxPts <= 2 ? 0.25 : maxPts <= 4 ? 0.5 : 1;
+    const vals: number[] = [];
+    for (let v = 0; v < maxPts - 1e-6; v += step) {
+      vals.push(Number(v.toFixed(2)));
+    }
+    vals.push(Number(maxPts.toFixed(2)));
+    return vals;
+  }, [activeQuestion]);
+
+  function handleImageMouseDown(e: React.MouseEvent<HTMLDivElement>) {
+    if (zoom <= 1 || e.button !== 0 || !imageScrollRef.current) return;
+    e.preventDefault();
+    setIsPanning(true);
+    panStartRef.current = {
+      x: e.clientX,
+      y: e.clientY,
+      scrollLeft: imageScrollRef.current.scrollLeft,
+      scrollTop: imageScrollRef.current.scrollTop,
+    };
+  }
+
+  function handleImageMouseMove(e: React.MouseEvent<HTMLDivElement>) {
+    if (!isPanning || !panStartRef.current || !imageScrollRef.current) return;
+    const dx = e.clientX - panStartRef.current.x;
+    const dy = e.clientY - panStartRef.current.y;
+    imageScrollRef.current.scrollLeft = panStartRef.current.scrollLeft - dx;
+    imageScrollRef.current.scrollTop = panStartRef.current.scrollTop - dy;
+  }
+
+  function handleImageMouseUp() {
+    setIsPanning(false);
+    panStartRef.current = null;
+  }
+
+  function handleImageWheel(e: React.WheelEvent<HTMLDivElement>) {
+    if (!e.ctrlKey && !e.metaKey) return;
+    e.preventDefault();
+    setZoom((z) => {
+      const delta = e.deltaY < 0 ? 0.25 : -0.25;
+      return Math.max(0.5, Math.min(3, Number((z + delta).toFixed(2))));
+    });
+  }
 
   return (
     <div
@@ -479,13 +728,46 @@ export function EssayGradingModal({
             )}
           </div>
 
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-1.5 sm:gap-2">
+            {data && typeof data.pendingRemainingCount === "number" && data.pendingRemainingCount > 0 && (
+              <span className="hidden rounded-full bg-warning-soft px-2.5 py-1 font-mono text-[11px] font-semibold tabular-nums text-warning xl:inline-flex">
+                Còn {data.pendingRemainingCount} bài chờ chấm
+              </span>
+            )}
+
+            {data && (data.prevSubmissionId || data.nextSubmissionId) && (
+              <div className="inline-flex items-center overflow-hidden rounded-lg border border-border bg-card">
+                <button
+                  type="button"
+                  disabled={!data.prevSubmissionId || saving}
+                  onClick={() => data.prevSubmissionId && requestNavigate(data.prevSubmissionId)}
+                  title="Bài nộp trước"
+                  aria-label="Bài nộp trước"
+                  className="inline-flex h-8 w-8 items-center justify-center text-foreground hover:bg-muted disabled:opacity-35"
+                >
+                  <ChevronLeft className="h-4 w-4" aria-hidden="true" />
+                </button>
+                <span className="h-5 w-px bg-border" aria-hidden="true" />
+                <button
+                  type="button"
+                  disabled={!data.nextSubmissionId || saving}
+                  onClick={() => data.nextSubmissionId && requestNavigate(data.nextSubmissionId)}
+                  title="Bài nộp sau"
+                  aria-label="Bài nộp sau"
+                  className="inline-flex h-8 w-8 items-center justify-center text-foreground hover:bg-muted disabled:opacity-35"
+                >
+                  <ChevronRight className="h-4 w-4" aria-hidden="true" />
+                </button>
+              </div>
+            )}
+
             {essayQuestions.length > 0 && (
               <>
                 <button
                   type="button"
                   disabled={saving}
-                  onClick={() => handleSave(false)}
+                  onClick={() => void handleSave(false)}
+                  title="Lưu điểm (Ctrl+S)"
                   className="inline-flex items-center gap-1.5 rounded-lg border border-border bg-card px-3 py-1.5 text-xs font-medium text-foreground hover:bg-muted disabled:opacity-60"
                 >
                   {saving ? (
@@ -493,23 +775,26 @@ export function EssayGradingModal({
                   ) : (
                     <Save className="h-3.5 w-3.5" aria-hidden="true" />
                   )}
-                  <span>Lưu điểm</span>
+                  <span>Lưu điểm{isDirty ? "*" : ""}</span>
                 </button>
                 <button
                   type="button"
                   disabled={saving || !data?.nextPendingSubmissionId}
-                  onClick={() => handleSave(true)}
+                  onClick={() => void handleSave(true)}
+                  title="Lưu & Chấm bài tiếp theo (Ctrl+Enter)"
                   className="inline-flex items-center gap-1.5 rounded-lg bg-primary px-3 py-1.5 text-xs font-medium text-on-primary hover:bg-primary-hover disabled:opacity-50"
                 >
-                  <span>Lưu &amp; Chấm bài tiếp theo</span>
+                  <span className="hidden sm:inline">Lưu &amp; Tiếp theo</span>
+                  <span className="sm:hidden">Tiếp</span>
                   <ArrowRight className="h-3.5 w-3.5" aria-hidden="true" />
                 </button>
               </>
             )}
             <button
               type="button"
-              onClick={onClose}
+              onClick={requestClose}
               aria-label="Đóng"
+              title="Đóng (Esc)"
               className="rounded-lg p-1.5 text-muted-foreground hover:bg-muted hover:text-foreground"
             >
               <X className="h-5 w-5" aria-hidden="true" />
@@ -517,64 +802,65 @@ export function EssayGradingModal({
           </div>
         </header>
 
-        {/* Modal View Switcher (Essay Grading vs Full Submission Review) */}
+        {/* Merged Compact Tab + Essay Question Switcher Bar (saves vertical space on 1280x800) */}
         {!loading && data && (
-          <div className="flex flex-wrap items-center gap-1 border-b border-border bg-background px-4">
-            {essayQuestions.length > 0 && (
+          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border bg-background px-4 py-1">
+            <div className="flex items-center gap-1">
+              {essayQuestions.length > 0 && (
+                <button
+                  type="button"
+                  onClick={() => setModalTab("essay")}
+                  className={`inline-flex items-center gap-1.5 border-b-2 px-2.5 py-1.5 text-xs font-medium transition-colors ${
+                    modalTab === "essay"
+                      ? "border-secondary text-primary"
+                      : "border-transparent text-muted-foreground hover:text-foreground"
+                  }`}
+                >
+                  <PenSquare className="h-3.5 w-3.5" aria-hidden="true" />
+                  <span>Chấm tự luận ({essayQuestions.length})</span>
+                </button>
+              )}
               <button
                 type="button"
-                onClick={() => setModalTab("essay")}
-                className={`inline-flex items-center gap-1.5 border-b-2 px-3 py-2 text-xs font-medium transition-colors ${
-                  modalTab === "essay"
+                onClick={() => setModalTab("review")}
+                className={`inline-flex items-center gap-1.5 border-b-2 px-2.5 py-1.5 text-xs font-medium transition-colors ${
+                  modalTab === "review"
                     ? "border-secondary text-primary"
                     : "border-transparent text-muted-foreground hover:text-foreground"
                 }`}
               >
-                <PenSquare className="h-3.5 w-3.5" aria-hidden="true" />
-                <span>Chấm tự luận ({essayQuestions.length})</span>
+                <ClipboardList className="h-3.5 w-3.5" aria-hidden="true" />
+                <span>Chi tiết toàn bộ ({data.questions.length} câu)</span>
               </button>
-            )}
-            <button
-              type="button"
-              onClick={() => setModalTab("review")}
-              className={`inline-flex items-center gap-1.5 border-b-2 px-3 py-2 text-xs font-medium transition-colors ${
-                modalTab === "review"
-                  ? "border-secondary text-primary"
-                  : "border-transparent text-muted-foreground hover:text-foreground"
-              }`}
-            >
-              <ClipboardList className="h-3.5 w-3.5" aria-hidden="true" />
-              <span>Chi tiết toàn bộ bài ({data.questions.length} câu)</span>
-            </button>
-          </div>
-        )}
+            </div>
 
-        {/* Question switcher strip */}
-        {modalTab === "essay" && essayQuestions.length > 1 && (
-          <div className="flex flex-wrap items-center gap-1.5 border-b border-border bg-background px-4 py-2">
-            {essayQuestions.map((q, idx) => {
-              const selected = q.id === activeQuestionId;
-              const imgCount = (data?.essayImages ?? []).filter(
-                (i) => i.question_id === q.id,
-              ).length;
-              return (
-                <button
-                  key={q.id}
-                  type="button"
-                  onClick={() => selectQuestion(q.id)}
-                  className={`inline-flex items-center gap-1.5 rounded-lg border px-3 py-1 text-xs font-medium transition-colors ${
-                    selected
-                      ? "border-secondary bg-primary text-on-primary"
-                      : "border-border bg-card text-foreground hover:bg-muted"
-                  }`}
-                >
-                  <span>Câu TL {idx + 1}</span>
-                  <span className="font-mono tabular-nums opacity-80">
-                    ({Number(grades[q.id]?.score ?? 0)}/{q.max_points}đ · {imgCount} ảnh)
-                  </span>
-                </button>
-              );
-            })}
+            {modalTab === "essay" && essayQuestions.length > 1 && (
+              <div className="flex flex-wrap items-center gap-1.5 py-0.5">
+                {essayQuestions.map((q, idx) => {
+                  const selected = q.id === activeQuestionId;
+                  const imgCount = (data?.essayImages ?? []).filter(
+                    (i) => i.question_id === q.id,
+                  ).length;
+                  return (
+                    <button
+                      key={q.id}
+                      type="button"
+                      onClick={() => selectQuestion(q.id)}
+                      className={`inline-flex items-center gap-1 rounded-md border px-2.5 py-1 text-xs font-medium transition-colors ${
+                        selected
+                          ? "border-secondary bg-primary text-on-primary"
+                          : "border-border bg-card text-foreground hover:bg-muted"
+                      }`}
+                    >
+                      <span>TL {idx + 1}</span>
+                      <span className="font-mono tabular-nums opacity-85">
+                        {Number(grades[q.id]?.score ?? 0)}/{q.max_points}đ · {imgCount} ảnh
+                      </span>
+                    </button>
+                  );
+                })}
+              </div>
+            )}
           </div>
         )}
 
@@ -755,7 +1041,7 @@ export function EssayGradingModal({
                           {PART_TYPE_LABELS[q.part_type]}
                         </span>
                         {q.id6_code && (
-                          <span className="rounded-md bg-sky-50 px-2 py-0.5 font-mono text-[11px] font-medium text-secondary">
+                          <span className="rounded-md bg-secondary-soft px-2 py-0.5 font-mono text-[11px] font-medium text-secondary">
                             {q.id6_code}
                           </span>
                         )}
@@ -861,13 +1147,26 @@ export function EssayGradingModal({
                   <button
                     type="button"
                     onClick={() => setRotation((r) => (r + 90) % 360)}
-                    title="Xoay 90 độ"
+                    title="Xoay 90 độ (Phím R)"
                     aria-label="Xoay 90 độ"
                     className="ml-1 inline-flex items-center gap-1 rounded-md border border-border bg-card px-2 py-1 text-[11px] font-medium text-foreground hover:bg-muted"
                   >
                     <RotateCw className="h-3.5 w-3.5" aria-hidden="true" />
                     <span>Xoay 90°</span>
                   </button>
+                  {(zoom !== 1 || rotation !== 0) && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setZoom(1);
+                        setRotation(0);
+                      }}
+                      title="Đặt lại góc xoay & zoom (Phím 0)"
+                      className="rounded-md border border-border bg-card px-2 py-1 text-[11px] font-medium text-muted-foreground hover:bg-muted hover:text-foreground"
+                    >
+                      Đặt lại
+                    </button>
+                  )}
                 </div>
 
                 <div className="flex items-center gap-1.5">
@@ -902,8 +1201,18 @@ export function EssayGradingModal({
                 </div>
               </div>
 
-              {/* Image Scroll Canvas */}
-              <div className="flex-1 overflow-auto p-3">
+              {/* Image Scroll Canvas (supports drag-to-pan when zoomed & Ctrl+Wheel) */}
+              <div
+                ref={imageScrollRef}
+                onMouseDown={handleImageMouseDown}
+                onMouseMove={handleImageMouseMove}
+                onMouseUp={handleImageMouseUp}
+                onMouseLeave={handleImageMouseUp}
+                onWheel={handleImageWheel}
+                className={`flex-1 overflow-auto p-3 ${
+                  zoom > 1 ? (isPanning ? "cursor-grabbing select-none" : "cursor-grab") : ""
+                }`}
+              >
                 {data?.submission.essay_images_cleaned ? (
                   <div className="flex h-full flex-col items-center justify-center gap-2 text-center text-muted-foreground">
                     <ImageOff className="h-8 w-8" aria-hidden="true" />
@@ -927,13 +1236,18 @@ export function EssayGradingModal({
                     <img
                       src={displayedImageUrl}
                       alt="Ảnh bài làm tự luận của học sinh"
+                      draggable={false}
                       style={{
                         width: `${zoom * 100}%`,
                         maxWidth: "none",
-                        transform: `rotate(${rotation}deg)`,
-                        transformOrigin: "center center",
+                        ...(useFallbackCssRotation
+                          ? {
+                              transform: `rotate(${rotation}deg)`,
+                              transformOrigin: "center center",
+                            }
+                          : {}),
                       }}
-                      className="rounded-lg border border-border bg-white shadow-sm transition-transform"
+                      className="rounded-lg border border-border bg-white shadow-sm"
                     />
                   </div>
                 )}
@@ -974,67 +1288,82 @@ export function EssayGradingModal({
               )}
             </div>
 
-            {/* RIGHT 38%: Stem + Steps + AI Draft + Score Input */}
-            <div className="flex flex-1 flex-col overflow-y-auto bg-card p-4 lg:w-[38%]">
+            {/* RIGHT 38%: Collapsible Reference + AI Draft + Score Input */}
+            <div className="flex flex-1 flex-col overflow-y-auto bg-card p-3.5 lg:w-[38%]">
               {activeQuestion && activeGrade && (
-                <div className="space-y-4">
-                  {/* Stem */}
-                  <div className="space-y-1.5 rounded-lg border border-border bg-background p-3.5">
-                    <div className="flex items-center justify-between gap-2">
-                      <span className="text-xs font-semibold text-primary">
-                        Đề bài tự luận
+                <div className="space-y-3">
+                  {/* Collapsible Stem & Reference Solution (saves vertical space on 1280x800 / 1366x768) */}
+                  <div className="rounded-lg border border-border bg-background">
+                    <button
+                      type="button"
+                      onClick={() => setShowReference((prev) => !prev)}
+                      aria-expanded={showReference}
+                      className="flex w-full items-center justify-between gap-2 px-3.5 py-2.5 text-left text-xs font-semibold text-primary hover:bg-muted/60"
+                    >
+                      <span>
+                        Đề bài &amp; Hướng dẫn chấm (Tối đa{" "}
+                        <span className="font-mono tabular-nums">
+                          {activeQuestion.max_points}đ
+                        </span>
+                        )
                       </span>
-                      <span className="rounded-full bg-muted px-2 py-0.5 font-mono text-[11px] font-semibold tabular-nums text-foreground">
-                        Tối đa {activeQuestion.max_points} điểm
-                      </span>
-                    </div>
-                    <div className="text-sm leading-relaxed text-foreground">
-                      <MathRenderer content={activeQuestion.stem} />
-                    </div>
-                    {activeQuestion.image_url && (
-                      // eslint-disable-next-line @next/next/no-img-element
-                      <img
-                        src={activeQuestion.image_url}
-                        alt="Hình minh họa câu hỏi"
-                        className="mt-2 max-h-48 rounded-lg border border-border bg-white object-contain"
-                      />
+                      {showReference ? (
+                        <ChevronUp className="h-4 w-4 shrink-0 text-muted-foreground" aria-hidden="true" />
+                      ) : (
+                        <ChevronDown className="h-4 w-4 shrink-0 text-muted-foreground" aria-hidden="true" />
+                      )}
+                    </button>
+
+                    {showReference && (
+                      <div className="space-y-3 border-t border-border p-3.5">
+                        <div className="text-sm leading-relaxed text-foreground">
+                          <MathRenderer content={activeQuestion.stem} />
+                        </div>
+                        {activeQuestion.image_url && (
+                          // eslint-disable-next-line @next/next/no-img-element
+                          <img
+                            src={activeQuestion.image_url}
+                            alt="Hình minh họa câu hỏi"
+                            className="max-h-44 rounded-lg border border-border bg-white object-contain"
+                          />
+                        )}
+
+                        {(activeSteps.length > 0 || activeQuestion.raw_solution) && (
+                          <div className="space-y-2 border-t border-border/70 pt-3">
+                            <p className="text-xs font-semibold text-foreground">
+                              Hướng dẫn chấm / Lời giải
+                            </p>
+                            {activeSteps.length > 0 ? (
+                              <ol className="space-y-1.5 text-xs leading-relaxed text-foreground">
+                                {activeSteps.map((step, i) => (
+                                  <li
+                                    key={i}
+                                    className="space-y-0.5 rounded-md border border-border bg-card px-2.5 py-2"
+                                  >
+                                    {step.title && (
+                                      <p className="font-semibold text-primary">
+                                        {step.title}
+                                      </p>
+                                    )}
+                                    <MathRenderer content={step.content} />
+                                  </li>
+                                ))}
+                              </ol>
+                            ) : (
+                              <div className="text-xs leading-relaxed text-foreground">
+                                <MathRenderer
+                                  content={activeQuestion.raw_solution ?? ""}
+                                />
+                              </div>
+                            )}
+                          </div>
+                        )}
+                      </div>
                     )}
                   </div>
 
-                  {/* Reference Solution Steps */}
-                  {(activeSteps.length > 0 || activeQuestion.raw_solution) && (
-                    <div className="space-y-2 rounded-lg border border-border bg-background p-3.5">
-                      <p className="text-xs font-semibold text-foreground">
-                        Hướng dẫn chấm / Lời giải
-                      </p>
-                      {activeSteps.length > 0 ? (
-                        <ol className="space-y-1.5 text-xs leading-relaxed text-foreground">
-                          {activeSteps.map((step, i) => (
-                            <li
-                              key={i}
-                              className="space-y-0.5 rounded-md border border-border bg-card px-2.5 py-2"
-                            >
-                              {step.title && (
-                                <p className="font-semibold text-primary">
-                                  {step.title}
-                                </p>
-                              )}
-                              <MathRenderer content={step.content} />
-                            </li>
-                          ))}
-                        </ol>
-                      ) : (
-                        <div className="text-xs leading-relaxed text-foreground">
-                          <MathRenderer
-                            content={activeQuestion.raw_solution ?? ""}
-                          />
-                        </div>
-                      )}
-                    </div>
-                  )}
-
                   {/* AI Grading Suggestion (Strictly Draft Only) */}
-                  <div className="space-y-2 rounded-lg border border-secondary/30 bg-sky-50/50 p-3.5">
+                  <div className="space-y-2 rounded-lg border border-secondary/30 bg-primary-soft/60 p-3.5">
                     <div className="flex flex-wrap items-center justify-between gap-2">
                       <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-primary">
                         <Sparkles
@@ -1125,6 +1454,34 @@ export function EssayGradingModal({
                         }
                         className="w-32 rounded-lg border border-border bg-background px-3 py-2 font-mono text-base font-bold tabular-nums text-primary"
                       />
+                      {quickScoreOptions.length > 1 && (
+                        <div className="mt-2 flex flex-wrap gap-1.5">
+                          {quickScoreOptions.map((val) => {
+                            const selected =
+                              Math.abs(Number(activeGrade.score) - val) < 1e-6;
+                            return (
+                              <button
+                                key={val}
+                                type="button"
+                                onClick={() =>
+                                  updateScore(
+                                    activeQuestion.id,
+                                    Number(activeQuestion.max_points),
+                                    String(val),
+                                  )
+                                }
+                                className={`min-h-[34px] min-w-[44px] rounded-md border px-2 font-mono text-xs font-semibold tabular-nums transition-colors ${
+                                  selected
+                                    ? "border-primary bg-primary text-on-primary"
+                                    : "border-border bg-background text-foreground hover:bg-muted"
+                                }`}
+                              >
+                                {val}
+                              </button>
+                            );
+                          })}
+                        </div>
+                      )}
                     </div>
 
                     <div>
@@ -1165,6 +1522,24 @@ export function EssayGradingModal({
           </div>
         )}
       </div>
+
+      <ConfirmDeleteModal
+        open={Boolean(pendingNavAction)}
+        title="Bỏ thay đổi điểm chưa lưu?"
+        description="Bạn đã chỉnh sửa điểm hoặc nhận xét nhưng chưa bấm Lưu điểm. Nếu tiếp tục, các thay đổi này sẽ bị mất."
+        confirmLabel="Bỏ thay đổi"
+        onCancel={() => setPendingNavAction(null)}
+        onConfirm={() => {
+          const action = pendingNavAction;
+          setPendingNavAction(null);
+          if (!action) return;
+          if (action.type === "close") {
+            onClose();
+          } else {
+            onNavigateSubmission(action.id);
+          }
+        }}
+      />
     </div>
   );
 }

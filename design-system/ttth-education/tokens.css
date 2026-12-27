@@ -1,25 +1,31 @@
-/* TTTH Education Portal v2 — Design Tokens (Phương án A: Academic Slate Navy) */
+/* TTTH Education Portal v2 — Design Tokens (Paper & Royal Blue + IBM Plex Sans) */
 :root {
-  --color-background: #F8FAFC;
+  --color-background: #FAF9F6;
   --color-card: #FFFFFF;
-  --color-foreground: #0F172A;
-  --color-muted: #E9EEF5;
-  --color-muted-foreground: #475569;
-  --color-border: #CBD5E1;
+  --color-foreground: #1C1917;
+  --color-muted: #F2EFE9;
+  --color-muted-foreground: #57534E;
+  --color-border: #E5E2D9;
 
-  --color-primary: #1E3A5F;
-  --color-primary-hover: #162D4A;
+  --color-primary: #1D4ED8;
+  --color-primary-hover: #1E40AF;
+  --color-primary-soft: #EFF6FF;
   --color-on-primary: #FFFFFF;
 
-  --color-secondary: #0284C7;
+  --color-secondary: #0EA5E9;
+  --color-secondary-soft: #E0F2FE;
   --color-on-secondary: #FFFFFF;
 
-  --color-ring: #0284C7;
+  --color-ring: #1D4ED8;
 
   --color-success: #0F766E;
-  --color-success-soft: #F0FDFA;
+  --color-success-soft: #ECFDF5;
   --color-warning: #B45309;
-  --color-warning-soft: #FFFBEB;
+  --color-warning-soft: #FEF3C7;
   --color-destructive: #DC2626;
-  --color-destructive-soft: #FEF2F2;
+  --color-destructive-hover: #B91C1C;
+  --color-destructive-soft: #FEE2E2;
+
+  --font-sans: var(--font-ibm-plex-sans), "Noto Sans", system-ui, sans-serif;
+  --font-mono: var(--font-ibm-plex-mono), ui-monospace, SFMono-Regular, monospace;
 }

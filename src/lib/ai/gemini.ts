@@ -5,6 +5,10 @@ import {
   type TextContent,
 } from "@google/genai";
 import { createAdminClient } from "@/lib/supabase/admin";
+import { repairLatexDeep } from "@/lib/latex/repair";
+
+export const LATEX_JSON_ESCAPE_RULE =
+  "Khi xuất chuỗi JSON chứa LaTeX, MỌI dấu `\\` BẮT BUỘC phải escape đôi thành `\\\\` (ví dụ: `\\\\neq`, `\\\\ne`, `\\\\frac`, `\\\\dfrac`, `\\\\text`, `\\\\times`, `\\\\right`, `\\\\left`, `\\\\begin{aligned}`, `\\\\Leftrightarrow`). Giữ nguyên 100% biểu thức Toán gốc, tuyệt đối không bịa macro lạ.";
 
 const DEFAULT_PRIMARY_MODEL = "gemini-helium";
 const FALLBACK_MODEL = "gemini-3.5-flash-lite";
@@ -169,7 +173,8 @@ function parseJsonResponse<T>(rawText: string | undefined): T {
   }
   const cleaned = stripJsonCodeFence(rawText);
   try {
-    return JSON.parse(cleaned) as T;
+    const parsed = JSON.parse(cleaned) as T;
+    return repairLatexDeep(parsed);
   } catch {
     throw new AiServiceError(
       "AI trả về dữ liệu JSON không hợp lệ, vui lòng thử lại.",

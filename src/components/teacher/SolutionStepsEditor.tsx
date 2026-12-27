@@ -270,7 +270,7 @@ export function SolutionStepsEditor({
                     <button
                       type="button"
                       onClick={() => handleSplitStep(sIdx)}
-                      className="rounded-lg border border-secondary/40 bg-sky-50 px-2.5 py-1 text-xs font-semibold text-secondary transition-colors hover:bg-sky-100"
+                      className="rounded-lg border border-secondary/40 bg-secondary-soft px-2.5 py-1 text-xs font-semibold text-secondary transition-colors hover:bg-primary-soft"
                     >
                       Tách đôi
                     </button>
