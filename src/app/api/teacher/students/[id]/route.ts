@@ -85,7 +85,7 @@ export async function PATCH(request: Request, context: RouteContext) {
       return NextResponse.json(
         {
           error:
-            "Tên đăng nhập gồm 3–40 ký tự chữ thường không dấu, số hoặc . _ -",
+            "Tên đăng nhập gồm 2–50 ký tự, bắt đầu bằng chữ/số và chỉ chứa a-z, 0-9, . _ -",
         },
         { status: 400 },
       );

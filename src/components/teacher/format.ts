@@ -12,12 +12,60 @@ export function formatDateTimeVi(iso: string | null | undefined): string {
   const d = new Date(iso);
   if (Number.isNaN(d.getTime())) return "—";
   return new Intl.DateTimeFormat("vi-VN", {
+    timeZone: "Asia/Ho_Chi_Minh",
     day: "2-digit",
     month: "2-digit",
     year: "numeric",
     hour: "2-digit",
     minute: "2-digit",
   }).format(d);
+}
+
+export function formatTimeDateVi(iso: string | null | undefined): string {
+  if (!iso) return "—";
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return "—";
+  const parts = new Intl.DateTimeFormat("vi-VN", {
+    timeZone: "Asia/Ho_Chi_Minh",
+    hour: "2-digit",
+    minute: "2-digit",
+    day: "2-digit",
+    month: "2-digit",
+    year: "numeric",
+    hour12: false,
+  }).formatToParts(d);
+  const get = (t: string) => parts.find((p) => p.type === t)?.value ?? "00";
+  return `${get("hour")}:${get("minute")} ${get("day")}/${get("month")}/${get("year")}`;
+}
+
+export function formatTimeOnlyVi(iso: string | null | undefined): string {
+  if (!iso) return "—";
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return "—";
+  return new Intl.DateTimeFormat("vi-VN", {
+    timeZone: "Asia/Ho_Chi_Minh",
+    hour: "2-digit",
+    minute: "2-digit",
+    second: "2-digit",
+    hour12: false,
+  }).format(d);
+}
+
+export function formatDurationVi(seconds: number): string {
+  const safe = Math.max(0, Math.round(Number.isFinite(seconds) ? seconds : 0));
+  const mins = Math.floor(safe / 60);
+  const secs = safe % 60;
+  return `${mins}p ${String(secs).padStart(2, "0")}s`;
+}
+
+export function compareVietnameseName(a: string, b: string): number {
+  const tokensA = a.trim().split(/\s+/).filter(Boolean);
+  const tokensB = b.trim().split(/\s+/).filter(Boolean);
+  const givenA = tokensA[tokensA.length - 1] ?? "";
+  const givenB = tokensB[tokensB.length - 1] ?? "";
+  const byGiven = givenA.localeCompare(givenB, "vi", { sensitivity: "base" });
+  if (byGiven !== 0) return byGiven;
+  return a.localeCompare(b, "vi", { sensitivity: "base" });
 }
 
 export function toDatetimeLocalValue(iso: string | null | undefined): string {

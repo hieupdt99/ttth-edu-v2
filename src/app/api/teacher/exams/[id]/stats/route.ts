@@ -1,76 +1,29 @@
 import { NextResponse } from "next/server";
 import { isUuid, requireTeacher } from "../../../_auth";
+import {
+  buildScoreBuckets10,
+  buildTopWeakTopics,
+  computeDurationSeconds,
+  computeExamMaxPoints,
+  computeMedian,
+  evaluateQuestionAttempt,
+  extractTopicCode5,
+  normalizeToTen,
+  type WeakTopicEntry,
+} from "../../../_analytics";
 import { createAdminClient } from "@/lib/supabase/admin";
 import { DIFFICULTY_LABELS, findLessonByCode } from "@/lib/curriculum/kntt";
 import type {
   DifficultyLevel,
   EssayGradeItem,
-  ExamQuestionRow,
-  TrueFalseOption,
+  SubmissionStatus,
 } from "@/types/database";
+
+export const dynamic = "force-dynamic";
 
 type RouteContext = { params: Promise<{ id: string }> };
 
-function normalizeShortAnswer(value: string): string {
-  return value.trim().replace(/\s+/g, "").replace(/,/g, ".").toLowerCase();
-}
-
-function computeQuestionEarned(
-  question: ExamQuestionRow,
-  answers: Record<string, unknown>,
-  essayGrades: Record<string, EssayGradeItem>,
-): number | null {
-  const maxPts = Number(question.max_points ?? 0);
-  if (question.part_type === "mcq") {
-    const ans = answers[question.id];
-    if (typeof ans !== "string" || !question.correct_answer) return 0;
-    return ans.trim().toUpperCase() === question.correct_answer.trim().toUpperCase()
-      ? maxPts
-      : 0;
-  }
-
-  if (question.part_type === "true_false") {
-    const options = Array.isArray(question.options)
-      ? (question.options as unknown as TrueFalseOption[])
-      : [];
-    const stuMap = answers[question.id];
-    if (!stuMap || typeof stuMap !== "object" || options.length === 0) return 0;
-    let right = 0;
-    for (const opt of options) {
-      const stuVal = (stuMap as Record<string, unknown>)[opt.id];
-      if (typeof stuVal === "boolean" && stuVal === opt.answer) {
-        right += 1;
-      }
-    }
-    const factor =
-      right === 4 ? 1 : right === 3 ? 0.5 : right === 2 ? 0.25 : right === 1 ? 0.1 : 0;
-    return Number((maxPts * factor).toFixed(4));
-  }
-
-  if (question.part_type === "short_answer") {
-    const ans = answers[question.id];
-    if (typeof ans !== "string" || !question.correct_answer) return 0;
-    const normStu = normalizeShortAnswer(ans);
-    const normRef = normalizeShortAnswer(question.correct_answer);
-    if (!normStu) return 0;
-    if (normStu === normRef) return maxPts;
-    const numStu = Number(normStu);
-    const numRef = Number(normRef);
-    if (
-      Number.isFinite(numStu) &&
-      Number.isFinite(numRef) &&
-      Math.abs(numStu - numRef) <= 1e-6
-    ) {
-      return maxPts;
-    }
-    return 0;
-  }
-
-  // essay
-  const gradeItem = essayGrades[question.id];
-  if (!gradeItem || typeof gradeItem.score !== "number") return null;
-  return Math.max(0, Math.min(maxPts, gradeItem.score));
-}
+const ACTIVE_SESSION_GRACE_MS = 120_000;
 
 export async function GET(_request: Request, context: RouteContext) {
   const auth = await requireTeacher();
@@ -89,6 +42,7 @@ export async function GET(_request: Request, context: RouteContext) {
     { data: exam, error: examError },
     { data: questions },
     { data: submissions },
+    { data: openSessions },
   ] = await Promise.all([
     admin.from("mock_exams").select("*").eq("id", id).maybeSingle(),
     admin
@@ -99,10 +53,18 @@ export async function GET(_request: Request, context: RouteContext) {
     admin
       .from("exam_submissions")
       .select(
-        "*, profiles(id, full_name, username, classes(id, name, grade))",
+        "*, profiles(id, full_name, username, class_id, classes(id, name, grade))",
       )
       .eq("exam_id", id)
       .order("submitted_at", { ascending: false }),
+    admin
+      .from("exam_attempt_sessions")
+      .select(
+        "id, exam_id, student_id, attempt_number, started_at, profiles(id, full_name, username, classes(id, name, grade))",
+      )
+      .eq("exam_id", id)
+      .is("submitted_at", null)
+      .order("started_at", { ascending: false }),
   ]);
 
   if (examError || !exam) {
@@ -115,47 +77,63 @@ export async function GET(_request: Request, context: RouteContext) {
   const qList = questions ?? [];
   const subList = submissions ?? [];
 
+  const questionCounts = {
+    total: qList.length,
+    mcq: 0,
+    true_false: 0,
+    short_answer: 0,
+    essay: 0,
+    totalPoints: computeExamMaxPoints(
+      qList.map((q) => ({ max_points: Number(q.max_points ?? 0) })),
+      exam.scoring_config,
+    ),
+  };
+  for (const q of qList) {
+    if (q.part_type === "mcq") questionCounts.mcq += 1;
+    else if (q.part_type === "true_false") questionCounts.true_false += 1;
+    else if (q.part_type === "short_answer") questionCounts.short_answer += 1;
+    else if (q.part_type === "essay") questionCounts.essay += 1;
+  }
+
+  const examMaxPoints = questionCounts.totalPoints;
   const uniqueStudents = new Set(subList.map((s) => s.student_id)).size;
   const gradedSubs = subList.filter((s) => s.status === "graded");
   const pendingCount = subList.filter((s) => s.status === "pending_essay").length;
 
-  const scores = gradedSubs
-    .map((s) => Number(s.total_score ?? 0))
+  const scores10Sorted = subList
+    .map((s) => normalizeToTen(Number(s.total_score ?? 0), examMaxPoints))
     .sort((a, b) => a - b);
-  const avgScore =
-    scores.length > 0
-      ? Number((scores.reduce((a, b) => a + b, 0) / scores.length).toFixed(2))
-      : null;
-  const minScore = scores.length > 0 ? scores[0] : null;
-  const maxScore = scores.length > 0 ? scores[scores.length - 1] : null;
-  const medianScore =
-    scores.length > 0
-      ? scores.length % 2 === 1
-        ? scores[Math.floor(scores.length / 2)]
-        : Number(
-            (
-              (scores[scores.length / 2 - 1] + scores[scores.length / 2]) /
-              2
-            ).toFixed(2),
-          )
-      : null;
 
-  const buckets = [
-    { label: "0 – <2", min: 0, max: 2, count: 0 },
-    { label: "2 – <4", min: 2, max: 4, count: 0 },
-    { label: "4 – <5", min: 4, max: 5, count: 0 },
-    { label: "5 – <6.5", min: 5, max: 6.5, count: 0 },
-    { label: "6.5 – <8", min: 6.5, max: 8, count: 0 },
-    { label: "8 – <9", min: 8, max: 9, count: 0 },
-    { label: "9 – 10", min: 9, max: 10.01, count: 0 },
-  ];
-  for (const s of scores) {
-    const b = buckets.find((bucket) => s >= bucket.min && s < bucket.max);
-    if (b) b.count += 1;
-    else if (s >= 10) buckets[buckets.length - 1].count += 1;
-  }
+  const avgScore =
+    scores10Sorted.length > 0
+      ? Number(
+          (
+            scores10Sorted.reduce((sum, val) => sum + val, 0) /
+            scores10Sorted.length
+          ).toFixed(2),
+        )
+      : null;
+  const minScore = scores10Sorted.length > 0 ? scores10Sorted[0] : null;
+  const maxScore =
+    scores10Sorted.length > 0
+      ? scores10Sorted[scores10Sorted.length - 1]
+      : null;
+  const medianScore = computeMedian(scores10Sorted);
+  const passCount = scores10Sorted.filter((s) => s >= 5).length;
+  const passRatePct =
+    scores10Sorted.length > 0
+      ? Number(((passCount / scores10Sorted.length) * 100).toFixed(1))
+      : 0;
+  const goodCount = scores10Sorted.filter((s) => s >= 8).length;
+  const goodRatePct =
+    scores10Sorted.length > 0
+      ? Number(((goodCount / scores10Sorted.length) * 100).toFixed(1))
+      : 0;
+
+  const buckets = buildScoreBuckets10(scores10Sorted);
 
   // Topic & difficulty breakdown across all submitted answers
+  const weakEntries: WeakTopicEntry[] = [];
   const topicAgg = new Map<
     string,
     {
@@ -181,22 +159,56 @@ export async function GET(_request: Request, context: RouteContext) {
       attempts: number;
     }
   >([
-    ["B", { difficulty: "B", label: DIFFICULTY_LABELS.B, questionCount: 0, earnedSum: 0, maxSum: 0, attempts: 0 }],
-    ["H", { difficulty: "H", label: DIFFICULTY_LABELS.H, questionCount: 0, earnedSum: 0, maxSum: 0, attempts: 0 }],
-    ["V", { difficulty: "V", label: DIFFICULTY_LABELS.V, questionCount: 0, earnedSum: 0, maxSum: 0, attempts: 0 }],
+    [
+      "B",
+      {
+        difficulty: "B",
+        label: DIFFICULTY_LABELS.B,
+        questionCount: 0,
+        earnedSum: 0,
+        maxSum: 0,
+        attempts: 0,
+      },
+    ],
+    [
+      "H",
+      {
+        difficulty: "H",
+        label: DIFFICULTY_LABELS.H,
+        questionCount: 0,
+        earnedSum: 0,
+        maxSum: 0,
+        attempts: 0,
+      },
+    ],
+    [
+      "V",
+      {
+        difficulty: "V",
+        label: DIFFICULTY_LABELS.V,
+        questionCount: 0,
+        earnedSum: 0,
+        maxSum: 0,
+        attempts: 0,
+      },
+    ],
   ]);
 
   const seenTopicQuestions = new Set<string>();
   const seenDiffQuestions = new Set<string>();
 
   for (const q of qList) {
-    const code = q.topic_code?.toUpperCase() || "UNCLASSIFIED";
+    const code5 = extractTopicCode5(q);
+    const topicKey = code5 ?? "UNCLASSIFIED";
+
     if (!seenTopicQuestions.has(q.id)) {
       seenTopicQuestions.add(q.id);
-      const lesson = code !== "UNCLASSIFIED" ? findLessonByCode(code) : null;
-      const cur = topicAgg.get(code) ?? {
-        topicCode: code,
-        lessonTitle: lesson?.title ?? "Chưa phân loại bài học",
+      const lesson = code5 ? findLessonByCode(code5) : null;
+      const cur = topicAgg.get(topicKey) ?? {
+        topicCode: topicKey,
+        lessonTitle: lesson
+          ? `Bài ${lesson.lessonNumber}: ${lesson.title}`
+          : "Chưa phân loại bài học",
         chapterTitle: lesson
           ? `Chương ${lesson.chapterRoman}: ${lesson.chapterTitle}`
           : "Chưa gắn mã 6 ký tự",
@@ -207,7 +219,7 @@ export async function GET(_request: Request, context: RouteContext) {
         attempts: 0,
       };
       cur.questionCount += 1;
-      topicAgg.set(code, cur);
+      topicAgg.set(topicKey, cur);
     }
 
     if (
@@ -220,24 +232,46 @@ export async function GET(_request: Request, context: RouteContext) {
       if (d) d.questionCount += 1;
     }
 
-    const maxPts = Number(q.max_points ?? 0);
+    const qInput = {
+      id: q.id,
+      order_index: q.order_index,
+      part_type: q.part_type,
+      max_points: Number(q.max_points ?? 0),
+      topic_code: q.topic_code,
+      id6_code: q.id6_code,
+      options: q.options,
+      correct_answer: q.correct_answer,
+    };
+
     for (const sub of subList) {
       const answers =
-        sub.answers && typeof sub.answers === "object"
+        sub.answers &&
+        typeof sub.answers === "object" &&
+        !Array.isArray(sub.answers)
           ? (sub.answers as Record<string, unknown>)
           : {};
       const essayGrades =
-        sub.essay_grades && typeof sub.essay_grades === "object"
+        sub.essay_grades &&
+        typeof sub.essay_grades === "object" &&
+        !Array.isArray(sub.essay_grades)
           ? (sub.essay_grades as unknown as Record<string, EssayGradeItem>)
           : {};
 
-      const earned = computeQuestionEarned(q, answers, essayGrades);
-      if (earned === null) continue;
+      const evaluated = evaluateQuestionAttempt(qInput, answers, essayGrades);
+      if (!evaluated) continue;
 
-      const tEntry = topicAgg.get(code);
+      if (code5) {
+        weakEntries.push({
+          topicCode: code5,
+          questionNumber: q.order_index + 1,
+          isWrong: evaluated.isWrong,
+        });
+      }
+
+      const tEntry = topicAgg.get(topicKey);
       if (tEntry) {
-        tEntry.earnedSum += earned;
-        tEntry.maxSum += maxPts;
+        tEntry.earnedSum += evaluated.earned;
+        tEntry.maxSum += evaluated.maxPoints;
         tEntry.attempts += 1;
       }
 
@@ -247,13 +281,15 @@ export async function GET(_request: Request, context: RouteContext) {
       ) {
         const dEntry = diffAgg.get(q.difficulty);
         if (dEntry) {
-          dEntry.earnedSum += earned;
-          dEntry.maxSum += maxPts;
+          dEntry.earnedSum += evaluated.earned;
+          dEntry.maxSum += evaluated.maxPoints;
           dEntry.attempts += 1;
         }
       }
     }
   }
+
+  const topWeakTopics = buildTopWeakTopics(weakEntries, 5);
 
   const topics = [...topicAgg.values()]
     .map((t) => ({
@@ -278,6 +314,7 @@ export async function GET(_request: Request, context: RouteContext) {
             id: string;
             full_name: string;
             username: string | null;
+            class_id: string | null;
             classes?: unknown;
           })
         : null;
@@ -288,23 +325,93 @@ export async function GET(_request: Request, context: RouteContext) {
         ? (cls as { id: string; name: string; grade: number })
         : null;
 
+    const totalScore = Number(s.total_score ?? 0);
     return {
       id: s.id,
       student_id: s.student_id,
       student_name: pObj?.full_name ?? "Học sinh",
       username: pObj?.username ?? "",
-      class_name: cObj?.name ?? "",
+      class_id: cObj?.id ?? pObj?.class_id ?? null,
+      class_name: cObj?.name ?? "Chưa phân lớp",
       attempt_number: s.attempt_number,
-      status: s.status,
+      status: s.status as SubmissionStatus,
       auto_score: Number(s.auto_score ?? 0),
       essay_score: Number(s.essay_score ?? 0),
-      total_score: Number(s.total_score ?? 0),
+      total_score: totalScore,
+      score10: normalizeToTen(totalScore, examMaxPoints),
+      duration_seconds: computeDurationSeconds(s.started_at, s.submitted_at),
       tab_switch_count: s.tab_switch_count ?? 0,
       total_away_seconds: s.total_away_seconds ?? 0,
+      started_at: s.started_at,
       submitted_at: s.submitted_at,
       graded_at: s.graded_at,
     };
   });
+
+  // Active ("Đang làm bài") sessions filtering
+  const now = new Date();
+  const nowMs = now.getTime();
+  const submittedAttemptKeys = new Set(
+    subList.map((s) => `${s.student_id}:${s.attempt_number}`),
+  );
+  const closeMs = exam.close_at ? Date.parse(exam.close_at) : null;
+  const durationLimitMs = exam.duration_minutes * 60_000;
+
+  const activeSessions =
+    exam.status !== "published" ||
+    (closeMs !== null && nowMs > closeMs + ACTIVE_SESSION_GRACE_MS)
+      ? []
+      : (openSessions ?? [])
+          .filter((sess) => {
+            if (submittedAttemptKeys.has(`${sess.student_id}:${sess.attempt_number}`)) {
+              return false;
+            }
+            const startedMs = Date.parse(sess.started_at);
+            if (!Number.isFinite(startedMs)) return false;
+            return nowMs - startedMs <= durationLimitMs + ACTIVE_SESSION_GRACE_MS;
+          })
+          .map((sess) => {
+            const profRaw = sess.profiles as unknown;
+            const prof = Array.isArray(profRaw) ? profRaw[0] : profRaw;
+            const pObj =
+              prof && typeof prof === "object"
+                ? (prof as {
+                    id: string;
+                    full_name: string;
+                    username: string | null;
+                    classes?: unknown;
+                  })
+                : null;
+            const clsRaw = pObj?.classes;
+            const cls = Array.isArray(clsRaw) ? clsRaw[0] : clsRaw;
+            const cObj =
+              cls && typeof cls === "object" && "name" in cls
+                ? (cls as { id: string; name: string; grade: number })
+                : null;
+
+            const startedMs = Date.parse(sess.started_at);
+            const elapsedSeconds = Math.max(
+              0,
+              Math.round((nowMs - startedMs) / 1000),
+            );
+            const remainingSeconds = Math.max(
+              0,
+              Math.round((durationLimitMs - (nowMs - startedMs)) / 1000),
+            );
+
+            return {
+              id: sess.id,
+              student_id: sess.student_id,
+              student_name: pObj?.full_name ?? "Học sinh",
+              username: pObj?.username ?? "",
+              class_name: cObj?.name ?? "Chưa phân lớp",
+              attempt_number: sess.attempt_number,
+              started_at: sess.started_at,
+              elapsed_seconds: elapsedSeconds,
+              remaining_seconds: remainingSeconds,
+              tab_switch_count: 0,
+            };
+          });
 
   const proctoringWarnings = mappedSubs.filter((s) => s.tab_switch_count > 0);
 
@@ -316,6 +423,10 @@ export async function GET(_request: Request, context: RouteContext) {
       duration_minutes: exam.duration_minutes,
       status: exam.status,
       enable_proctoring: exam.enable_proctoring,
+      max_attempts: exam.max_attempts,
+      open_at: exam.open_at,
+      close_at: exam.close_at,
+      question_counts: questionCounts,
     },
     summary: {
       totalSubmissions: subList.length,
@@ -326,12 +437,19 @@ export async function GET(_request: Request, context: RouteContext) {
       minScore,
       maxScore,
       medianScore,
+      passCount,
+      passRatePct,
+      goodCount,
+      goodRatePct,
       proctoringWarningCount: proctoringWarnings.length,
     },
     buckets,
+    topWeakTopics,
     topics,
     difficulties,
+    activeSessions,
     proctoringWarnings,
     submissions: mappedSubs,
+    serverNow: now.toISOString(),
   });
 }

@@ -1,17 +1,17 @@
 import { notFound } from "next/navigation";
 import { createClient } from "@/lib/supabase/server";
-import { ExamEditor } from "@/components/teacher/ExamEditor";
+import { ExamDetailClient } from "@/components/teacher/ExamDetailClient";
 
-interface TeacherExamEditorPageProps {
+interface TeacherExamDetailPageProps {
   params: Promise<{ id: string }>;
 }
 
 const UUID_REGEX =
   /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
-export default async function TeacherExamEditorPage({
+export default async function TeacherExamDetailPage({
   params,
-}: TeacherExamEditorPageProps) {
+}: TeacherExamDetailPageProps) {
   const { id } = await params;
   if (!UUID_REGEX.test(id)) {
     notFound();
@@ -28,5 +28,5 @@ export default async function TeacherExamEditorPage({
     notFound();
   }
 
-  return <ExamEditor examId={id} />;
+  return <ExamDetailClient examId={id} />;
 }

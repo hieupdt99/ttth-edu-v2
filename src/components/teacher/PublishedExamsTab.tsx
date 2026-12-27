@@ -26,14 +26,12 @@ interface PublishedExamsTabProps {
   exams: ExamSummary[];
   onRefresh: () => Promise<void>;
   onOpenSubmissions: (examId: string) => void;
-  onOpenStats: (examId: string) => void;
 }
 
 export function PublishedExamsTab({
   exams,
   onRefresh,
   onOpenSubmissions,
-  onOpenStats,
 }: PublishedExamsTabProps) {
   const [busyId, setBusyId] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -193,7 +191,12 @@ export function PublishedExamsTab({
                   </div>
 
                   <h3 className="line-clamp-2 text-base font-semibold leading-snug text-foreground">
-                    {exam.title}
+                    <Link
+                      href={`/teacher/exams/${exam.id}`}
+                      className="transition-colors hover:text-secondary hover:underline"
+                    >
+                      {exam.title}
+                    </Link>
                   </h3>
 
                   <div className="space-y-0.5 text-xs text-muted-foreground">
@@ -224,7 +227,10 @@ export function PublishedExamsTab({
                 </div>
 
                 {/* Right-side LƯỢT NỘP metric box */}
-                <div className="flex w-24 shrink-0 flex-col items-center justify-center rounded-xl border border-border bg-background px-2 py-3 text-center">
+                <Link
+                  href={`/teacher/exams/${exam.id}`}
+                  className="flex w-24 shrink-0 flex-col items-center justify-center rounded-xl border border-border bg-background px-2 py-3 text-center transition-colors hover:border-secondary hover:bg-sky-50/40"
+                >
                   <span className="text-[10px] font-semibold tracking-wider text-muted-foreground uppercase">
                     Lượt nộp
                   </span>
@@ -236,7 +242,7 @@ export function PublishedExamsTab({
                       TB {exam.submission_counts.avg_score}
                     </span>
                   )}
-                </div>
+                </Link>
               </div>
 
               {/* Compact 1-row action buttons */}
@@ -249,14 +255,13 @@ export function PublishedExamsTab({
                   <ClipboardCheck className="h-3.5 w-3.5" aria-hidden="true" />
                   <span>Bài nộp</span>
                 </button>
-                <button
-                  type="button"
-                  onClick={() => onOpenStats(exam.id)}
+                <Link
+                  href={`/teacher/exams/${exam.id}`}
                   className="inline-flex items-center gap-1 rounded-lg border border-border bg-card px-2.5 py-1.5 text-xs font-medium text-foreground hover:bg-muted"
                 >
                   <BarChart3 className="h-3.5 w-3.5 text-secondary" aria-hidden="true" />
-                  <span>Thống kê</span>
-                </button>
+                  <span>Thống kê / Theo dõi</span>
+                </Link>
                 <button
                   type="button"
                   onClick={() => openScheduleModal(exam)}
@@ -284,7 +289,7 @@ export function PublishedExamsTab({
                   )}
                 </button>
                 <Link
-                  href={`/teacher/exams/${exam.id}`}
+                  href={`/teacher/exams/${exam.id}/edit`}
                   className="inline-flex items-center gap-1 rounded-lg border border-border bg-card px-2.5 py-1.5 text-xs font-medium text-foreground hover:bg-muted"
                 >
                   <Edit3 className="h-3.5 w-3.5" aria-hidden="true" />

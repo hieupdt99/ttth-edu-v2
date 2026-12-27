@@ -6,6 +6,10 @@ import {
   requireTeacher,
   studentUsernameToEmail,
 } from "../../_auth";
+import {
+  deduplicateUsername,
+  generateBaseStudentUsername,
+} from "@/lib/username";
 import { createAdminClient } from "@/lib/supabase/admin";
 
 interface BulkStudentInput {
@@ -106,17 +110,37 @@ export async function POST(request: Request) {
   for (let i = 0; i < rows.length; i++) {
     const row = rows[i];
     const fullName = (row.fullName ?? "").trim();
-    const username = normalizeUsername(row.username ?? "");
+    const rawUsername = normalizeUsername(row.username ?? "");
     const password = (row.password ?? "").trim();
 
     if (!fullName) {
       failed.push({
         index: i + 1,
         fullName,
-        username,
+        username: rawUsername,
         reason: "Thiếu họ tên.",
       });
       continue;
+    }
+
+    let resolvedClass: { id: string; name: string; grade: number } | null = null;
+    if (row.classId && isUuid(row.classId)) {
+      resolvedClass = classById.get(row.classId) ?? null;
+    } else if (row.className && row.className.trim()) {
+      resolvedClass =
+        classByName.get(row.className.trim().toLowerCase()) ?? defaultClass;
+    } else {
+      resolvedClass = defaultClass;
+    }
+
+    let username = rawUsername;
+    if (!username) {
+      const base = generateBaseStudentUsername(
+        resolvedClass?.name ?? row.className ?? "",
+        fullName,
+      );
+      const reserved = new Set<string>([...existingUsernames, ...seenInBatch]);
+      username = deduplicateUsername(base, reserved);
     }
 
     if (!isValidUsername(username)) {
@@ -124,7 +148,8 @@ export async function POST(request: Request) {
         index: i + 1,
         fullName,
         username,
-        reason: "Tài khoản không hợp lệ (3–40 ký tự a-z, 0-9, . _ -).",
+        reason:
+          "Tài khoản không hợp lệ (2–50 ký tự, bắt đầu bằng chữ/số, chỉ chứa a-z, 0-9, . _ -).",
       });
       continue;
     }
@@ -147,16 +172,6 @@ export async function POST(request: Request) {
         reason: "Trùng tên đăng nhập.",
       });
       continue;
-    }
-
-    let resolvedClass: { id: string; name: string; grade: number } | null = null;
-    if (row.classId && isUuid(row.classId)) {
-      resolvedClass = classById.get(row.classId) ?? null;
-    } else if (row.className && row.className.trim()) {
-      resolvedClass =
-        classByName.get(row.className.trim().toLowerCase()) ?? defaultClass;
-    } else {
-      resolvedClass = defaultClass;
     }
 
     seenInBatch.add(username);

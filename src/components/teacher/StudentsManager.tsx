@@ -1,6 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useMemo, useState } from "react";
+import Link from "next/link";
 import {
   Download,
   Edit3,
@@ -11,6 +12,7 @@ import {
   Plus,
   Search,
   Trash2,
+  TrendingUp,
   Unlock,
   Users,
   X,
@@ -588,7 +590,12 @@ export function StudentsManager() {
                 {filteredStudents.map((stu) => (
                   <tr key={stu.id} className="hover:bg-background/70">
                     <td className="px-4 py-3 font-medium text-foreground">
-                      {stu.full_name}
+                      <Link
+                        href={`/teacher/students/${stu.id}`}
+                        className="text-foreground transition-colors hover:text-secondary hover:underline"
+                      >
+                        {stu.full_name}
+                      </Link>
                     </td>
                     <td className="px-4 py-3 font-mono text-xs tabular-nums text-foreground">
                       {stu.username ?? "—"}
@@ -615,6 +622,15 @@ export function StudentsManager() {
                     </td>
                     <td className="px-4 py-3">
                       <div className="flex items-center justify-end gap-1">
+                        <Link
+                          href={`/teacher/students/${stu.id}`}
+                          title="Xem tiến độ"
+                          aria-label={`Xem tiến độ ${stu.full_name}`}
+                          className="inline-flex items-center gap-1 rounded-lg px-2 py-1.5 text-xs font-medium text-secondary hover:bg-sky-50"
+                        >
+                          <TrendingUp className="h-3.5 w-3.5" aria-hidden="true" />
+                          <span className="hidden xl:inline">Xem tiến độ</span>
+                        </Link>
                         <button
                           type="button"
                           onClick={() => openEditStudent(stu)}

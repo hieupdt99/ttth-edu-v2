@@ -233,7 +233,7 @@ export function UploadAndDraftsTab({
       setSourceFilename("");
       setTitle("");
       await onRefresh();
-      router.push(`/teacher/exams/${data.exam.id}`);
+      router.push(`/teacher/exams/${data.exam.id}/edit`);
     } catch {
       setError("Lỗi mạng khi lưu đề thi.");
     } finally {
@@ -582,7 +582,7 @@ export function UploadAndDraftsTab({
 
                 <div className="flex flex-wrap items-center gap-2 border-t border-border pt-3">
                   <Link
-                    href={`/teacher/exams/${exam.id}`}
+                    href={`/teacher/exams/${exam.id}/edit`}
                     className="inline-flex items-center gap-1.5 rounded-lg border border-border bg-card px-3 py-1.5 text-xs font-medium text-foreground hover:bg-muted"
                   >
                     <Edit3 className="h-3.5 w-3.5" aria-hidden="true" />

@@ -11,6 +11,11 @@ import {
   Upload,
   X,
 } from "lucide-react";
+import {
+  USERNAME_REGEX,
+  deduplicateUsername,
+  generateBaseStudentUsername,
+} from "@/lib/username";
 import type { ClassWithCount } from "./types";
 
 interface BulkImportStudentsModalProps {
@@ -25,6 +30,7 @@ interface ParsedStudentRow {
   rowIndex: number;
   fullName: string;
   username: string;
+  isAutoUsername: boolean;
   password: string;
   className: string;
   classId: string | null;
@@ -42,9 +48,7 @@ interface CreatedAccountItem {
   grade: number | null;
 }
 
-const USERNAME_REGEX = /^[a-z0-9._-]{3,40}$/;
-
-function validatePreviewRows(
+function buildPreviewRows(
   rawRows: Array<{
     fullName: string;
     username: string;
@@ -54,29 +58,73 @@ function validatePreviewRows(
   classes: ClassWithCount[],
   defaultClassId: string,
   existingUsernames: Set<string>,
+  usernameOverrides: Record<number, string>,
 ): ParsedStudentRow[] {
   const classByName = new Map<string, ClassWithCount>();
   for (const cls of classes) {
     classByName.set(cls.name.trim().toLowerCase(), cls);
   }
   const defaultCls = classes.find((c) => c.id === defaultClassId) ?? null;
-  const seen = new Set<string>();
 
-  return rawRows.map((r, idx) => {
+  // Reserve explicit usernames (from file/paste or manual edit) before auto-generating empty ones
+  const reserved = new Set<string>(existingUsernames);
+  const resolvedInputs = rawRows.map((r, idx) => {
+    const rowIndex = idx + 1;
     const fullName = r.fullName.trim();
-    const username = r.username.trim().toLowerCase();
-    const password = r.password.trim();
     const rawClassName = r.className.trim();
-
     const resolvedClass = rawClassName
       ? classByName.get(rawClassName.toLowerCase()) ?? defaultCls
       : defaultCls;
+    const hasOverride = Object.prototype.hasOwnProperty.call(
+      usernameOverrides,
+      rowIndex,
+    );
+    const explicitUsername = (
+      hasOverride ? usernameOverrides[rowIndex] : r.username
+    )
+      .trim()
+      .toLowerCase();
+    if (explicitUsername) {
+      reserved.add(explicitUsername);
+    }
+    return {
+      rowIndex,
+      fullName,
+      password: r.password.trim(),
+      rawClassName,
+      resolvedClass,
+      explicitUsername,
+      hasOverride,
+    };
+  });
+
+  // Track duplicates across the batch strictly by final username
+  const seenInBatch = new Set<string>();
+
+  return resolvedInputs.map((item) => {
+    const { rowIndex, fullName, password, rawClassName, resolvedClass } = item;
+
+    let username = item.explicitUsername;
+    let isAutoUsername = false;
+
+    if (!username && fullName) {
+      const base = generateBaseStudentUsername(
+        resolvedClass?.name ?? rawClassName,
+        fullName,
+      );
+      if (base) {
+        username = deduplicateUsername(base, reserved);
+        reserved.add(username);
+        isAutoUsername = true;
+      }
+    }
 
     if (!fullName) {
       return {
-        rowIndex: idx + 1,
+        rowIndex,
         fullName,
         username,
+        isAutoUsername,
         password,
         className: resolvedClass?.name ?? rawClassName,
         classId: resolvedClass?.id ?? null,
@@ -87,22 +135,25 @@ function validatePreviewRows(
 
     if (!USERNAME_REGEX.test(username)) {
       return {
-        rowIndex: idx + 1,
+        rowIndex,
         fullName,
         username,
+        isAutoUsername,
         password,
         className: resolvedClass?.name ?? rawClassName,
         classId: resolvedClass?.id ?? null,
         status: "error",
-        message: "Tài khoản không hợp lệ (3–40 ký tự a-z, 0-9, ._ -)",
+        message:
+          "Tài khoản không hợp lệ (2–50 ký tự, bắt đầu bằng chữ/số, chỉ chứa a-z, 0-9, ._ -)",
       };
     }
 
     if (password.length < 6) {
       return {
-        rowIndex: idx + 1,
+        rowIndex,
         fullName,
         username,
+        isAutoUsername,
         password,
         className: resolvedClass?.name ?? rawClassName,
         classId: resolvedClass?.id ?? null,
@@ -113,9 +164,10 @@ function validatePreviewRows(
 
     if (existingUsernames.has(username)) {
       return {
-        rowIndex: idx + 1,
+        rowIndex,
         fullName,
         username,
+        isAutoUsername,
         password,
         className: resolvedClass?.name ?? rawClassName,
         classId: resolvedClass?.id ?? null,
@@ -124,11 +176,12 @@ function validatePreviewRows(
       };
     }
 
-    if (seen.has(username)) {
+    if (seenInBatch.has(username)) {
       return {
-        rowIndex: idx + 1,
+        rowIndex,
         fullName,
         username,
+        isAutoUsername,
         password,
         className: resolvedClass?.name ?? rawClassName,
         classId: resolvedClass?.id ?? null,
@@ -137,11 +190,12 @@ function validatePreviewRows(
       };
     }
 
-    seen.add(username);
+    seenInBatch.add(username);
     return {
-      rowIndex: idx + 1,
+      rowIndex,
       fullName,
       username,
+      isAutoUsername,
       password,
       className: resolvedClass?.name ?? "",
       classId: resolvedClass?.id ?? null,
@@ -151,7 +205,9 @@ function validatePreviewRows(
           ? defaultCls
             ? `Dùng lớp mặc định (${defaultCls.name})`
             : "Chưa gán lớp"
-          : "Hợp lệ",
+          : isAutoUsername
+            ? "Tự sinh · Hợp lệ"
+            : "Hợp lệ",
     };
   });
 }
@@ -186,6 +242,9 @@ export function BulkImportStudentsModal({
   >([]);
   const [excelFileName, setExcelFileName] = useState("");
   const [pasteText, setPasteText] = useState("");
+  const [usernameOverrides, setUsernameOverrides] = useState<
+    Record<number, string>
+  >({});
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [importResult, setImportResult] = useState<{
@@ -220,8 +279,14 @@ export function BulkImportStudentsModal({
 
   const previewRows = useMemo(
     () =>
-      validatePreviewRows(rawRows, classes, defaultClassId, existingUsernames),
-    [rawRows, classes, defaultClassId, existingUsernames],
+      buildPreviewRows(
+        rawRows,
+        classes,
+        defaultClassId,
+        existingUsernames,
+        usernameOverrides,
+      ),
+    [rawRows, classes, defaultClassId, existingUsernames, usernameOverrides],
   );
 
   const validRows = previewRows.filter((r) => r.status === "valid");
@@ -235,11 +300,11 @@ export function BulkImportStudentsModal({
     const sampleClass = classes[0]?.name ?? "Toán 12N";
     const wb = XLSX.utils.book_new();
     const ws = XLSX.utils.aoa_to_sheet([
-      ["Họ tên", "Tài khoản", "Mật khẩu", "Lớp"],
-      ["Nguyễn Văn An", "an.nv12", "MatKhau123", sampleClass],
-      ["Trần Thị Bình", "binh.tt12", "MatKhau456", sampleClass],
+      ["Họ tên", "Tài khoản (trống = tự sinh)", "Mật khẩu", "Lớp"],
+      ["Nguyễn Văn Vinh", "", "MatKhau123", sampleClass],
+      ["Đặng Minh Đức", "", "MatKhau456", sampleClass],
     ]);
-    ws["!cols"] = [{ wch: 24 }, { wch: 18 }, { wch: 16 }, { wch: 16 }];
+    ws["!cols"] = [{ wch: 24 }, { wch: 26 }, { wch: 16 }, { wch: 16 }];
     XLSX.utils.book_append_sheet(wb, ws, "MauHocSinh");
     XLSX.writeFile(wb, "mau_nhap_hoc_sinh_ttth.xlsx");
   }
@@ -249,6 +314,7 @@ export function BulkImportStudentsModal({
     if (!file) return;
     setError(null);
     setImportResult(null);
+    setUsernameOverrides({});
     try {
       const XLSX = await import("xlsx");
       const buffer = await file.arrayBuffer();
@@ -348,9 +414,17 @@ export function BulkImportStudentsModal({
     setExcelRawRows([]);
     setExcelFileName("");
     setPasteText("");
+    setUsernameOverrides({});
     setError(null);
     setImportResult(null);
     onClose();
+  }
+
+  function handleUsernameChange(rowIndex: number, value: string) {
+    setUsernameOverrides((prev) => ({
+      ...prev,
+      [rowIndex]: value,
+    }));
   }
 
   return (
@@ -390,6 +464,7 @@ export function BulkImportStudentsModal({
                 onClick={() => {
                   setTab("excel");
                   setImportResult(null);
+                  setUsernameOverrides({});
                 }}
                 className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-2 text-xs font-medium transition-colors ${
                   tab === "excel"
@@ -405,6 +480,7 @@ export function BulkImportStudentsModal({
                 onClick={() => {
                   setTab("paste");
                   setImportResult(null);
+                  setUsernameOverrides({});
                 }}
                 className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-2 text-xs font-medium transition-colors ${
                   tab === "paste"
@@ -427,7 +503,10 @@ export function BulkImportStudentsModal({
               <select
                 id="bulk-default-class"
                 value={defaultClassId}
-                onChange={(e) => setDefaultClassId(e.target.value)}
+                onChange={(e) => {
+                  setDefaultClassId(e.target.value);
+                  setUsernameOverrides({});
+                }}
                 className="rounded-lg border border-border bg-card px-2.5 py-1.5 text-xs text-foreground"
               >
                 <option value="">-- Không chọn --</option>
@@ -449,7 +528,11 @@ export function BulkImportStudentsModal({
                     : "Chọn file .xlsx hoặc .csv theo thứ tự cột: Họ tên | Tài khoản | Mật khẩu | Lớp"}
                 </p>
                 <p className="text-xs text-muted-foreground">
-                  Cột Lớp có thể để trống nếu đã chọn Lớp mặc định ở trên.
+                  Để trống cột Tài khoản để hệ thống tự sinh theo mẫu{" "}
+                  <span className="font-mono text-foreground">
+                    &lt;ma_lop&gt;-&lt;viet_tat_ho_ten&gt;
+                  </span>{" "}
+                  (vd: <span className="font-mono text-foreground">12n-nvv</span>).
                 </p>
               </div>
               <div className="flex flex-wrap items-center gap-2">
@@ -480,8 +563,8 @@ export function BulkImportStudentsModal({
                 htmlFor="bulk-paste-area"
                 className="block text-xs font-medium text-muted-foreground"
               >
-                Dán từ Excel / Google Sheets (mỗi dòng: Họ tên [Tab] Tài khoản
-                [Tab] Mật khẩu [Tab] Lớp)
+                Dán từ Excel / Google Sheets (Họ tên [Tab] Tài khoản để trống = tự
+                sinh [Tab] Mật khẩu [Tab] Lớp)
               </label>
               <textarea
                 id="bulk-paste-area"
@@ -490,8 +573,11 @@ export function BulkImportStudentsModal({
                 onChange={(e) => {
                   setPasteText(e.target.value);
                   setImportResult(null);
+                  setUsernameOverrides({});
                 }}
-                placeholder={"Nguyễn Văn An\tan.nv12\tMatKhau123\tToán 12N\nTrần Thị Bình\tbinh.tt12\tMatKhau456"}
+                placeholder={
+                  "Nguyễn Văn Vinh\t\tMatKhau123\tToán 12N\nĐặng Minh Đức\t\tMatKhau456"
+                }
                 className="w-full rounded-lg border border-border bg-background p-3 font-mono text-xs text-foreground placeholder:text-muted-foreground/70"
               />
             </div>
@@ -565,7 +651,9 @@ export function BulkImportStudentsModal({
                     <tr>
                       <th className="px-3 py-2 font-semibold">#</th>
                       <th className="px-3 py-2 font-semibold">Họ tên</th>
-                      <th className="px-3 py-2 font-semibold">Tài khoản</th>
+                      <th className="px-3 py-2 font-semibold">
+                        Tài khoản (có thể sửa tay)
+                      </th>
                       <th className="px-3 py-2 font-semibold">Mật khẩu</th>
                       <th className="px-3 py-2 font-semibold">Lớp</th>
                       <th className="px-3 py-2 font-semibold">Kiểm tra</th>
@@ -589,8 +677,16 @@ export function BulkImportStudentsModal({
                         <td className="px-3 py-2 font-medium text-foreground">
                           {row.fullName || "—"}
                         </td>
-                        <td className="px-3 py-2 font-mono text-foreground">
-                          {row.username || "—"}
+                        <td className="px-3 py-1.5">
+                          <input
+                            type="text"
+                            aria-label={`Tài khoản dòng ${row.rowIndex}`}
+                            value={row.username}
+                            onChange={(e) =>
+                              handleUsernameChange(row.rowIndex, e.target.value)
+                            }
+                            className="w-36 rounded-md border border-border bg-background px-2 py-1 font-mono text-xs text-foreground focus:border-secondary focus:outline-none"
+                          />
                         </td>
                         <td className="px-3 py-2 font-mono text-muted-foreground">
                           {row.password || "—"}

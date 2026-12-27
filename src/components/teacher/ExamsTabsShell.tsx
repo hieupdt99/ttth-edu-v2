@@ -6,7 +6,6 @@ import type { ExamSummary } from "./types";
 import { UploadAndDraftsTab } from "./UploadAndDraftsTab";
 import { PublishedExamsTab } from "./PublishedExamsTab";
 import { SubmissionsTab } from "./SubmissionsTab";
-import { ExamStatsModal } from "./ExamStatsModal";
 import { EssayGradingModal } from "./EssayGradingModal";
 
 type ExamsTabKey = "upload" | "published" | "submissions";
@@ -38,7 +37,6 @@ export function ExamsTabsShell({
   const [selectedSubmissionExamId, setSelectedSubmissionExamId] = useState<
     string | undefined
   >(initialExamId);
-  const [statsExamId, setStatsExamId] = useState<string | null>(null);
   const [gradingSubmissionId, setGradingSubmissionId] = useState<string | null>(
     null,
   );
@@ -163,7 +161,6 @@ export function ExamsTabsShell({
               exams={publishedExams}
               onRefresh={loadExams}
               onOpenSubmissions={handleOpenSubmissions}
-              onOpenStats={(id) => setStatsExamId(id)}
             />
           )}
 
@@ -177,11 +174,6 @@ export function ExamsTabsShell({
           )}
         </>
       )}
-
-      <ExamStatsModal
-        examId={statsExamId}
-        onClose={() => setStatsExamId(null)}
-      />
 
       <EssayGradingModal
         submissionId={gradingSubmissionId}

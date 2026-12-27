@@ -168,6 +168,98 @@ export interface SubmissionDetailPayload {
   nextPendingSubmissionId: string | null;
 }
 
+export interface WeakTopicItem {
+  rank: number;
+  topicCode: string;
+  lessonTitle: string;
+  chapterTitle: string;
+  grade: number | null;
+  wrongCount: number;
+  totalAttempts: number;
+  wrongRatePct: number;
+  questionNumbers: number[];
+}
+
+export interface ScoreBucketItem {
+  key: string;
+  label: string;
+  min: number;
+  max: number;
+  count: number;
+  pct: number;
+  isPass: boolean;
+}
+
+export interface ActiveExamSessionItem {
+  id: string;
+  student_id: string;
+  student_name: string;
+  username: string;
+  class_name: string;
+  attempt_number: number;
+  started_at: string;
+  elapsed_seconds: number;
+  remaining_seconds: number;
+  tab_switch_count: number;
+}
+
+export interface StudentProgressPoint {
+  submissionId: string;
+  examId: string;
+  examTitle: string;
+  submittedAt: string;
+  dateLabel: string;
+  score10: number;
+  rawScore: number;
+  maxScore: number;
+  status: SubmissionStatus;
+}
+
+export interface StudentSubmissionHistoryItem {
+  id: string;
+  exam_id: string;
+  exam_title: string;
+  exam_grade: number | null;
+  attempt_number: number;
+  status: SubmissionStatus;
+  has_essay: boolean;
+  auto_score: number;
+  essay_score: number;
+  total_score: number;
+  max_score: number;
+  score10: number;
+  duration_seconds: number;
+  tab_switch_count: number;
+  total_away_seconds: number;
+  started_at: string;
+  submitted_at: string;
+  graded_at: string | null;
+}
+
+export interface StudentAnalyticsPayload {
+  student: {
+    id: string;
+    full_name: string;
+    username: string | null;
+    class_id: string | null;
+    is_locked: boolean;
+    created_at: string;
+    class: { id: string; name: string; grade: number } | null;
+  };
+  range: "7d" | "30d" | "all";
+  kpi: {
+    totalAttempts: number;
+    avgScore10: number | null;
+    maxScore10: number | null;
+    minScore10: number | null;
+    passCount: number;
+    passRatePct: number | null;
+  };
+  progressPoints: StudentProgressPoint[];
+  topWeakTopics: WeakTopicItem[];
+  submissions: StudentSubmissionHistoryItem[];
+}
+
 export interface ExamStatsPayload {
   exam: {
     id: string;
@@ -176,6 +268,17 @@ export interface ExamStatsPayload {
     duration_minutes: number;
     status: ExamStatus;
     enable_proctoring: boolean;
+    max_attempts: number | null;
+    open_at: string | null;
+    close_at: string | null;
+    question_counts: {
+      total: number;
+      mcq: number;
+      true_false: number;
+      short_answer: number;
+      essay: number;
+      totalPoints: number;
+    };
   };
   summary: {
     totalSubmissions: number;
@@ -186,9 +289,14 @@ export interface ExamStatsPayload {
     minScore: number | null;
     maxScore: number | null;
     medianScore: number | null;
+    passCount: number;
+    passRatePct: number;
+    goodCount: number;
+    goodRatePct: number;
     proctoringWarningCount: number;
   };
-  buckets: Array<{ label: string; min: number; max: number; count: number }>;
+  buckets: ScoreBucketItem[];
+  topWeakTopics: WeakTopicItem[];
   topics: Array<{
     topicCode: string;
     lessonTitle: string;
@@ -209,6 +317,7 @@ export interface ExamStatsPayload {
     attempts: number;
     accuracyPct: number;
   }>;
+  activeSessions: ActiveExamSessionItem[];
   proctoringWarnings: Array<{
     id: string;
     student_name: string;
@@ -225,17 +334,22 @@ export interface ExamStatsPayload {
     student_id: string;
     student_name: string;
     username: string;
+    class_id: string | null;
     class_name: string;
     attempt_number: number;
     status: SubmissionStatus;
     auto_score: number;
     essay_score: number;
     total_score: number;
+    score10: number;
+    duration_seconds: number;
     tab_switch_count: number;
     total_away_seconds: number;
+    started_at: string;
     submitted_at: string;
     graded_at: string | null;
   }>;
+  serverNow: string;
 }
 
 export type { EssayGradeDraft, EssayGradeItem };

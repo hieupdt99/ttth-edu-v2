@@ -133,3 +133,62 @@ export async function GET(_request: Request, context: RouteContext) {
     nextPendingSubmissionId: nextPendingRows?.[0]?.id ?? null,
   });
 }
+
+export async function DELETE(_request: Request, context: RouteContext) {
+  const auth = await requireTeacher();
+  if (!auth.ok) return auth.response;
+
+  const { id } = await context.params;
+  if (!isUuid(id)) {
+    return NextResponse.json(
+      { error: "Mã bài nộp không hợp lệ." },
+      { status: 400 },
+    );
+  }
+
+  const admin = createAdminClient();
+  const { data: existing, error: fetchError } = await admin
+    .from("exam_submissions")
+    .select("id, exam_id, student_id, attempt_number")
+    .eq("id", id)
+    .maybeSingle();
+
+  if (fetchError || !existing) {
+    return NextResponse.json(
+      { error: "Không tìm thấy bài nộp để xóa." },
+      { status: 404 },
+    );
+  }
+
+  // Best-effort cleanup of private essay images in Storage
+  const { data: imgs } = await admin
+    .from("essay_images")
+    .select("storage_path")
+    .eq("submission_id", id);
+  const paths = (imgs ?? []).map((img) => img.storage_path).filter(Boolean);
+  if (paths.length > 0) {
+    await admin.storage.from("essay-submissions").remove(paths);
+  }
+
+  const { error: deleteError } = await admin
+    .from("exam_submissions")
+    .delete()
+    .eq("id", id);
+
+  if (deleteError) {
+    return NextResponse.json(
+      { error: "Không thể xóa bài nộp." },
+      { status: 500 },
+    );
+  }
+
+  // Remove matching attempt session so future retakes do not collide
+  await admin
+    .from("exam_attempt_sessions")
+    .delete()
+    .eq("exam_id", existing.exam_id)
+    .eq("student_id", existing.student_id)
+    .eq("attempt_number", existing.attempt_number);
+
+  return NextResponse.json({ ok: true });
+}

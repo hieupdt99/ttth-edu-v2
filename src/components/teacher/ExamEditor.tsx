@@ -5,6 +5,7 @@ import Link from "next/link";
 import {
   AlertCircle,
   ArrowLeft,
+  BarChart3,
   CheckCircle2,
   Eye,
   EyeOff,
@@ -1240,6 +1241,15 @@ export function ExamEditor({ examId }: ExamEditorProps) {
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
+            {status !== "draft" && (
+              <Link
+                href={`/teacher/exams/${examId}`}
+                className="inline-flex items-center gap-1.5 rounded-lg border border-border bg-card px-3.5 py-2 text-xs font-medium text-foreground hover:bg-muted"
+              >
+                <BarChart3 className="h-3.5 w-3.5 text-secondary" aria-hidden="true" />
+                <span>Xem thống kê</span>
+              </Link>
+            )}
             <button
               type="button"
               disabled={saving}

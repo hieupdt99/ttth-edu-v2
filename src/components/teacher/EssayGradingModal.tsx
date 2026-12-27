@@ -5,18 +5,23 @@ import {
   AlertTriangle,
   ArrowRight,
   CheckCircle2,
+  ClipboardList,
   Crop,
   ImageOff,
   Loader2,
+  PenSquare,
   RotateCcw,
   RotateCw,
   Save,
   Sparkles,
   X,
+  XCircle,
   ZoomIn,
   ZoomOut,
 } from "lucide-react";
 import { MathRenderer } from "@/components/math/MathRenderer";
+import { PART_TYPE_LABELS, formatTimeDateVi } from "./format";
+import type { TrueFalseOption } from "@/types/database";
 import type {
   EssayGradeDraft,
   EssayGradeItem,
@@ -50,6 +55,9 @@ export function EssayGradingModal({
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
+
+  // Tab switcher: essay grading workspace vs full submission review
+  const [modalTab, setModalTab] = useState<"essay" | "review">("essay");
 
   // Selected essay question & image viewer state
   const [activeQuestionId, setActiveQuestionId] = useState<string>("");
@@ -88,6 +96,7 @@ export function EssayGradingModal({
       setData(json);
 
       const essayQs = json.questions.filter((q) => q.part_type === "essay");
+      setModalTab(essayQs.length > 0 ? "essay" : "review");
       const firstQId = essayQs[0]?.id ?? json.questions[0]?.id ?? "";
       setActiveQuestionId(firstQId);
 
@@ -506,8 +515,40 @@ export function EssayGradingModal({
           </div>
         </header>
 
+        {/* Modal View Switcher (Essay Grading vs Full Submission Review) */}
+        {!loading && data && (
+          <div className="flex flex-wrap items-center gap-1 border-b border-border bg-background px-4">
+            {essayQuestions.length > 0 && (
+              <button
+                type="button"
+                onClick={() => setModalTab("essay")}
+                className={`inline-flex items-center gap-1.5 border-b-2 px-3 py-2 text-xs font-medium transition-colors ${
+                  modalTab === "essay"
+                    ? "border-secondary text-primary"
+                    : "border-transparent text-muted-foreground hover:text-foreground"
+                }`}
+              >
+                <PenSquare className="h-3.5 w-3.5" aria-hidden="true" />
+                <span>Chấm tự luận ({essayQuestions.length})</span>
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={() => setModalTab("review")}
+              className={`inline-flex items-center gap-1.5 border-b-2 px-3 py-2 text-xs font-medium transition-colors ${
+                modalTab === "review"
+                  ? "border-secondary text-primary"
+                  : "border-transparent text-muted-foreground hover:text-foreground"
+              }`}
+            >
+              <ClipboardList className="h-3.5 w-3.5" aria-hidden="true" />
+              <span>Chi tiết toàn bộ bài ({data.questions.length} câu)</span>
+            </button>
+          </div>
+        )}
+
         {/* Question switcher strip */}
-        {essayQuestions.length > 1 && (
+        {modalTab === "essay" && essayQuestions.length > 1 && (
           <div className="flex flex-wrap items-center gap-1.5 border-b border-border bg-background px-4 py-2">
             {essayQuestions.map((q, idx) => {
               const selected = q.id === activeQuestionId;
@@ -550,11 +591,225 @@ export function EssayGradingModal({
           </div>
         )}
 
-        {/* 2-Column Body: 62% Image Viewer / 38% Grading Panel */}
+        {/* Body */}
         {loading ? (
           <div className="flex flex-1 items-center justify-center gap-2 text-sm text-muted-foreground">
             <Loader2 className="h-5 w-5 animate-spin" aria-hidden="true" />
             <span>Đang tải bài làm và ảnh tự luận...</span>
+          </div>
+        ) : modalTab === "review" && data ? (
+          <div className="flex-1 space-y-5 overflow-y-auto bg-background p-4 sm:p-5">
+            {/* Proctoring Focus Logs */}
+            {data.submission.tab_switch_count > 0 && (
+              <div className="rounded-xl border border-warning/40 bg-warning-soft/60 p-4">
+                <div className="mb-2 flex items-center gap-2 text-sm font-semibold text-warning">
+                  <AlertTriangle className="h-4 w-4" aria-hidden="true" />
+                  <span>
+                    Nhật ký rời màn hình ({data.submission.tab_switch_count} lần · tổng{" "}
+                    {data.submission.total_away_seconds}s)
+                  </span>
+                </div>
+                {Array.isArray(data.submission.focus_logs) &&
+                data.submission.focus_logs.length > 0 ? (
+                  <div className="overflow-x-auto rounded-lg border border-border bg-card">
+                    <table className="w-full text-left text-xs">
+                      <thead className="bg-muted text-muted-foreground">
+                        <tr>
+                          <th className="px-3 py-2 font-semibold">#</th>
+                          <th className="px-3 py-2 font-semibold">Rời lúc</th>
+                          <th className="px-3 py-2 font-semibold">Quay lại lúc</th>
+                          <th className="px-3 py-2 text-right font-semibold">Thời gian rời</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-border">
+                        {data.submission.focus_logs.map((log, idx) => (
+                          <tr key={idx}>
+                            <td className="px-3 py-2 font-mono tabular-nums text-muted-foreground">
+                              {idx + 1}
+                            </td>
+                            <td className="px-3 py-2 font-mono tabular-nums text-foreground">
+                              {formatTimeDateVi(log.leftAt)}
+                            </td>
+                            <td className="px-3 py-2 font-mono tabular-nums text-foreground">
+                              {formatTimeDateVi(log.returnedAt)}
+                            </td>
+                            <td className="px-3 py-2 text-right font-mono font-semibold tabular-nums text-warning">
+                              {log.awaySeconds}s
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                ) : (
+                  <p className="text-xs text-muted-foreground">
+                    Hệ thống ghi nhận rời màn hình nhưng không có chi tiết mốc giờ.
+                  </p>
+                )}
+              </div>
+            )}
+
+            {/* All Questions Breakdown */}
+            <div className="space-y-3">
+              {data.questions.map((q, idx) => {
+                const maxPts = Number(q.max_points ?? 0);
+                const stuRaw = data.submission.answers?.[q.id];
+                let earned: number | null = null;
+                let stuSummary = "Chưa trả lời";
+                let correctSummary = q.correct_answer ?? "—";
+                let isFullRight: boolean | null = null;
+
+                if (q.part_type === "mcq") {
+                  const s = typeof stuRaw === "string" ? stuRaw.trim().toUpperCase() : "";
+                  const c = q.correct_answer?.trim().toUpperCase() ?? "";
+                  stuSummary = s || "Chưa chọn";
+                  correctSummary = c || "—";
+                  isFullRight = Boolean(s && c && s === c);
+                  earned = isFullRight ? maxPts : 0;
+                } else if (q.part_type === "true_false") {
+                  const opts = Array.isArray(q.options)
+                    ? (q.options as unknown as TrueFalseOption[])
+                    : [];
+                  const map =
+                    stuRaw && typeof stuRaw === "object" && !Array.isArray(stuRaw)
+                      ? (stuRaw as Record<string, unknown>)
+                      : {};
+                  let rightCount = 0;
+                  for (const opt of opts) {
+                    if (typeof map[opt.id] === "boolean" && map[opt.id] === opt.answer) {
+                      rightCount += 1;
+                    }
+                  }
+                  const ratio =
+                    opts.length === 4
+                      ? rightCount === 4
+                        ? 1
+                        : rightCount === 3
+                          ? 0.5
+                          : rightCount === 2
+                            ? 0.25
+                            : rightCount === 1
+                              ? 0.1
+                              : 0
+                      : opts.length > 0
+                        ? rightCount / opts.length
+                        : 0;
+                  earned = Number((maxPts * ratio).toFixed(2));
+                  isFullRight = opts.length > 0 && rightCount === opts.length;
+                  stuSummary = opts
+                    .map((opt) => {
+                      const val = map[opt.id];
+                      return `${opt.id}:${typeof val === "boolean" ? (val ? "Đ" : "S") : "—"}`;
+                    })
+                    .join(" · ");
+                  correctSummary = opts
+                    .map((opt) => `${opt.id}:${opt.answer ? "Đ" : "S"}`)
+                    .join(" · ");
+                } else if (q.part_type === "short_answer") {
+                  const s = typeof stuRaw === "string" ? stuRaw.trim() : "";
+                  const c = q.correct_answer?.trim() ?? "";
+                  stuSummary = s || "Chưa nhập";
+                  correctSummary = c || "—";
+                  const norm = (v: string) =>
+                    v.trim().replace(/\s+/g, "").replace(/,/g, ".").toLowerCase();
+                  const ns = norm(s);
+                  const nc = norm(c);
+                  isFullRight = Boolean(
+                    ns &&
+                      nc &&
+                      (ns === nc ||
+                        (Number.isFinite(Number(ns)) &&
+                          Number.isFinite(Number(nc)) &&
+                          Math.abs(Number(ns) - Number(nc)) <= 1e-6)),
+                  );
+                  earned = isFullRight ? maxPts : 0;
+                } else {
+                  const g = grades[q.id] ?? data.submission.essay_grades?.[q.id];
+                  if (g && typeof g.score === "number" && data.submission.status === "graded") {
+                    earned = g.score;
+                    isFullRight = earned >= maxPts - 1e-6;
+                  } else if (g && typeof g.score === "number" && g.score > 0) {
+                    earned = g.score;
+                    isFullRight = earned >= maxPts - 1e-6;
+                  }
+                  const imgCount = (data.essayImages ?? []).filter(
+                    (img) => img.question_id === q.id,
+                  ).length;
+                  stuSummary = imgCount > 0 ? `${imgCount} ảnh bài làm` : "Chưa nộp ảnh";
+                  correctSummary = "Chấm tự luận";
+                }
+
+                return (
+                  <article
+                    key={q.id}
+                    className="rounded-xl border border-border bg-card p-4"
+                  >
+                    <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className="font-mono text-xs font-bold text-primary">
+                          Câu {idx + 1}
+                        </span>
+                        <span className="rounded-md bg-muted px-2 py-0.5 text-[11px] font-medium text-foreground">
+                          {PART_TYPE_LABELS[q.part_type]}
+                        </span>
+                        {q.id6_code && (
+                          <span className="rounded-md bg-sky-50 px-2 py-0.5 font-mono text-[11px] font-medium text-secondary">
+                            {q.id6_code}
+                          </span>
+                        )}
+                      </div>
+
+                      <div className="flex items-center gap-1.5">
+                        {isFullRight === true && (
+                          <CheckCircle2
+                            className="h-4 w-4 text-success"
+                            aria-hidden="true"
+                          />
+                        )}
+                        {isFullRight === false && (
+                          <XCircle
+                            className="h-4 w-4 text-destructive"
+                            aria-hidden="true"
+                          />
+                        )}
+                        <span
+                          className={`rounded-md px-2 py-0.5 font-mono text-xs font-bold tabular-nums ${
+                            earned === null
+                              ? "bg-warning-soft text-warning"
+                              : isFullRight
+                                ? "bg-success-soft text-success"
+                                : "bg-destructive-soft text-destructive"
+                          }`}
+                        >
+                          {earned === null
+                            ? `Chờ chấm / ${maxPts}đ`
+                            : `${earned} / ${maxPts}đ`}
+                        </span>
+                      </div>
+                    </div>
+
+                    <div className="text-sm leading-relaxed text-foreground">
+                      <MathRenderer content={q.stem} />
+                    </div>
+
+                    <div className="mt-3 flex flex-wrap items-center gap-x-5 gap-y-1.5 border-t border-border pt-2.5 text-xs">
+                      <p className="text-muted-foreground">
+                        HS trả lời:{" "}
+                        <strong className="font-mono text-foreground">
+                          {stuSummary}
+                        </strong>
+                      </p>
+                      <p className="text-muted-foreground">
+                        Đáp án chuẩn:{" "}
+                        <strong className="font-mono text-success">
+                          {correctSummary}
+                        </strong>
+                      </p>
+                    </div>
+                  </article>
+                );
+              })}
+            </div>
           </div>
         ) : essayQuestions.length === 0 ? (
           <div className="flex flex-1 flex-col items-center justify-center gap-2 p-8 text-center">

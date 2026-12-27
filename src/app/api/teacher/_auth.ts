@@ -59,17 +59,12 @@ export async function requireTeacher(): Promise<
   return { ok: true, user, profile, supabase };
 }
 
-export function normalizeUsername(raw: string): string {
-  return raw.trim().toLowerCase();
-}
-
-export function isValidUsername(username: string): boolean {
-  return /^[a-z0-9._-]{3,40}$/.test(username);
-}
-
-export function studentUsernameToEmail(username: string): string {
-  return `${normalizeUsername(username)}@student.ttth.local`;
-}
+export {
+  USERNAME_REGEX,
+  isValidUsername,
+  normalizeUsername,
+  studentUsernameToEmail,
+} from "@/lib/username";
 
 export function isUuid(value: string): boolean {
   return /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(
