@@ -1,0 +1,422 @@
+"use client";
+
+import { useState } from "react";
+import Link from "next/link";
+import {
+  BarChart3,
+  CalendarClock,
+  ClipboardCheck,
+  Edit3,
+  FileCheck2,
+  Loader2,
+  Lock,
+  LockOpen,
+  ShieldAlert,
+  Trash2,
+  X,
+} from "lucide-react";
+import type { ExamSummary } from "./types";
+import {
+  formatDateTimeVi,
+  fromDatetimeLocalValue,
+  toDatetimeLocalValue,
+} from "./format";
+
+interface PublishedExamsTabProps {
+  exams: ExamSummary[];
+  onRefresh: () => Promise<void>;
+  onOpenSubmissions: (examId: string) => void;
+  onOpenStats: (examId: string) => void;
+}
+
+export function PublishedExamsTab({
+  exams,
+  onRefresh,
+  onOpenSubmissions,
+  onOpenStats,
+}: PublishedExamsTabProps) {
+  const [busyId, setBusyId] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
+
+  // Schedule modal state
+  const [scheduleExam, setScheduleExam] = useState<ExamSummary | null>(null);
+  const [openAt, setOpenAt] = useState("");
+  const [closeAt, setCloseAt] = useState("");
+  const [maxAttempts, setMaxAttempts] = useState("");
+  const [enableProctoring, setEnableProctoring] = useState(false);
+  const [durationMinutes, setDurationMinutes] = useState("90");
+  const [savingSchedule, setSavingSchedule] = useState(false);
+
+  function openScheduleModal(exam: ExamSummary) {
+    setScheduleExam(exam);
+    setOpenAt(toDatetimeLocalValue(exam.open_at));
+    setCloseAt(toDatetimeLocalValue(exam.close_at));
+    setMaxAttempts(exam.max_attempts ? String(exam.max_attempts) : "");
+    setEnableProctoring(exam.enable_proctoring);
+    setDurationMinutes(String(exam.duration_minutes));
+    setError(null);
+  }
+
+  async function handleSaveSchedule(e: React.FormEvent) {
+    e.preventDefault();
+    if (!scheduleExam) return;
+    setSavingSchedule(true);
+    setError(null);
+    try {
+      const res = await fetch(`/api/teacher/exams/${scheduleExam.id}`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          open_at: fromDatetimeLocalValue(openAt),
+          close_at: fromDatetimeLocalValue(closeAt),
+          max_attempts: maxAttempts.trim() ? Number(maxAttempts) : null,
+          enable_proctoring: enableProctoring,
+          duration_minutes: Number(durationMinutes) || 90,
+        }),
+      });
+      const data = (await res.json()) as { error?: string };
+      if (!res.ok) {
+        setError(data.error || "Không thể cập nhật lịch & lượt làm.");
+        return;
+      }
+      setScheduleExam(null);
+      await onRefresh();
+    } catch {
+      setError("Lỗi mạng khi lưu cấu hình.");
+    } finally {
+      setSavingSchedule(false);
+    }
+  }
+
+  async function handleToggleStatus(exam: ExamSummary) {
+    const nextStatus = exam.status === "published" ? "closed" : "published";
+    setBusyId(exam.id);
+    setError(null);
+    try {
+      const res = await fetch(`/api/teacher/exams/${exam.id}`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ status: nextStatus }),
+      });
+      const data = (await res.json()) as { error?: string };
+      if (!res.ok) {
+        setError(data.error || "Không thể thay đổi trạng thái đề.");
+        return;
+      }
+      await onRefresh();
+    } finally {
+      setBusyId(null);
+    }
+  }
+
+  async function handleDelete(exam: ExamSummary) {
+    const ok = window.confirm(
+      `Xóa đề "${exam.title}" cùng toàn bộ ${exam.submission_counts.total} bài nộp?`,
+    );
+    if (!ok) return;
+    setBusyId(exam.id);
+    setError(null);
+    try {
+      const res = await fetch(`/api/teacher/exams/${exam.id}`, {
+        method: "DELETE",
+      });
+      const data = (await res.json()) as { error?: string };
+      if (!res.ok) {
+        setError(data.error || "Không thể xóa đề.");
+        return;
+      }
+      await onRefresh();
+    } finally {
+      setBusyId(null);
+    }
+  }
+
+  if (exams.length === 0) {
+    return (
+      <section className="rounded-xl border border-dashed border-border bg-card p-10 text-center">
+        <FileCheck2
+          className="mx-auto mb-3 h-8 w-8 text-muted-foreground"
+          aria-hidden="true"
+        />
+        <p className="text-sm font-semibold text-foreground">
+          Chưa có đề thi nào được xuất bản
+        </p>
+      </section>
+    );
+  }
+
+  return (
+    <div className="space-y-4">
+      {error && (
+        <div className="rounded-lg border border-destructive/30 bg-destructive-soft px-4 py-2.5 text-sm text-destructive">
+          {error}
+        </div>
+      )}
+
+      {/* 2-Column Published Exam Card Grid */}
+      <section className="grid grid-cols-1 gap-4 lg:grid-cols-2">
+        {exams.map((exam) => {
+          const isOpen = exam.status === "published";
+          return (
+            <article
+              key={exam.id}
+              className="flex flex-col justify-between gap-4 rounded-xl border border-border bg-card p-5 transition-colors hover:border-secondary/60"
+            >
+              {/* Top: Info + Prominent Right-Side LƯỢT NỘP Box */}
+              <div className="flex items-start justify-between gap-4">
+                <div className="min-w-0 flex-1 space-y-2">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span
+                      className={`inline-flex rounded-full px-2.5 py-0.5 text-[11px] font-medium ${
+                        isOpen
+                          ? "bg-success-soft text-success"
+                          : "bg-muted text-muted-foreground"
+                      }`}
+                    >
+                      {isOpen ? "Đang mở" : "Đã đóng"}
+                    </span>
+                    <span className="rounded-md bg-muted px-2 py-0.5 text-[11px] font-medium text-foreground">
+                      Khối {exam.grade}
+                    </span>
+                    <span className="font-mono text-[11px] tabular-nums text-muted-foreground">
+                      {exam.duration_minutes} phút
+                    </span>
+                    {exam.enable_proctoring && (
+                      <span
+                        className="inline-flex items-center gap-1 rounded-md bg-warning-soft px-2 py-0.5 text-[11px] font-medium text-warning"
+                        title="Bật giám sát rời màn hình"
+                      >
+                        <ShieldAlert className="h-3 w-3" aria-hidden="true" />
+                        <span>Giám sát</span>
+                      </span>
+                    )}
+                  </div>
+
+                  <h3 className="line-clamp-2 text-base font-semibold leading-snug text-foreground">
+                    {exam.title}
+                  </h3>
+
+                  <div className="space-y-0.5 text-xs text-muted-foreground">
+                    <p>
+                      Mở: {exam.open_at ? formatDateTimeVi(exam.open_at) : "Mở ngay"}
+                      {" · "}Đóng:{" "}
+                      {exam.close_at ? formatDateTimeVi(exam.close_at) : "Không giới hạn"}
+                    </p>
+                    <p>
+                      Lượt làm:{" "}
+                      <span className="font-mono tabular-nums text-foreground">
+                        {exam.max_attempts ? `${exam.max_attempts} lượt` : "Không giới hạn"}
+                      </span>
+                      {" · "}
+                      <span className="font-mono tabular-nums">
+                        {exam.question_counts.total} câu
+                      </span>
+                      {exam.submission_counts.pending_essay > 0 && (
+                        <>
+                          {" · "}
+                          <span className="font-medium text-warning">
+                            {exam.submission_counts.pending_essay} chờ chấm
+                          </span>
+                        </>
+                      )}
+                    </p>
+                  </div>
+                </div>
+
+                {/* Right-side LƯỢT NỘP metric box */}
+                <div className="flex w-24 shrink-0 flex-col items-center justify-center rounded-xl border border-border bg-background px-2 py-3 text-center">
+                  <span className="text-[10px] font-semibold tracking-wider text-muted-foreground uppercase">
+                    Lượt nộp
+                  </span>
+                  <span className="mt-0.5 font-mono text-2xl font-bold tabular-nums text-primary">
+                    {exam.submission_counts.total}
+                  </span>
+                  {exam.submission_counts.avg_score !== null && (
+                    <span className="mt-0.5 font-mono text-[11px] tabular-nums text-muted-foreground">
+                      TB {exam.submission_counts.avg_score}
+                    </span>
+                  )}
+                </div>
+              </div>
+
+              {/* Compact 1-row action buttons */}
+              <div className="flex flex-wrap items-center gap-1.5 border-t border-border pt-3">
+                <button
+                  type="button"
+                  onClick={() => onOpenSubmissions(exam.id)}
+                  className="inline-flex items-center gap-1 rounded-lg bg-primary px-2.5 py-1.5 text-xs font-medium text-on-primary transition-colors hover:bg-primary-hover"
+                >
+                  <ClipboardCheck className="h-3.5 w-3.5" aria-hidden="true" />
+                  <span>Bài nộp</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => onOpenStats(exam.id)}
+                  className="inline-flex items-center gap-1 rounded-lg border border-border bg-card px-2.5 py-1.5 text-xs font-medium text-foreground hover:bg-muted"
+                >
+                  <BarChart3 className="h-3.5 w-3.5 text-secondary" aria-hidden="true" />
+                  <span>Thống kê</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => openScheduleModal(exam)}
+                  className="inline-flex items-center gap-1 rounded-lg border border-border bg-card px-2.5 py-1.5 text-xs font-medium text-foreground hover:bg-muted"
+                >
+                  <CalendarClock className="h-3.5 w-3.5" aria-hidden="true" />
+                  <span>Lịch &amp; Lượt</span>
+                </button>
+                <button
+                  type="button"
+                  disabled={busyId === exam.id}
+                  onClick={() => handleToggleStatus(exam)}
+                  className="inline-flex items-center gap-1 rounded-lg border border-border bg-card px-2.5 py-1.5 text-xs font-medium text-foreground hover:bg-muted disabled:opacity-60"
+                >
+                  {isOpen ? (
+                    <>
+                      <Lock className="h-3.5 w-3.5 text-warning" aria-hidden="true" />
+                      <span>Đóng</span>
+                    </>
+                  ) : (
+                    <>
+                      <LockOpen className="h-3.5 w-3.5 text-success" aria-hidden="true" />
+                      <span>Mở</span>
+                    </>
+                  )}
+                </button>
+                <Link
+                  href={`/teacher/exams/${exam.id}`}
+                  className="inline-flex items-center gap-1 rounded-lg border border-border bg-card px-2.5 py-1.5 text-xs font-medium text-foreground hover:bg-muted"
+                >
+                  <Edit3 className="h-3.5 w-3.5" aria-hidden="true" />
+                  <span>Sửa đề</span>
+                </Link>
+                <button
+                  type="button"
+                  disabled={busyId === exam.id}
+                  onClick={() => handleDelete(exam)}
+                  className="ml-auto inline-flex items-center gap-1 rounded-lg px-2 py-1.5 text-xs font-medium text-destructive hover:bg-destructive-soft disabled:opacity-60"
+                  aria-label={`Xóa ${exam.title}`}
+                >
+                  <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
+                  <span>Xóa</span>
+                </button>
+              </div>
+            </article>
+          );
+        })}
+      </section>
+
+      {/* Quick Modal: Schedule & Attempts */}
+      {scheduleExam && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-foreground/40 p-4"
+          role="dialog"
+          aria-modal="true"
+        >
+          <form
+            onSubmit={handleSaveSchedule}
+            className="w-full max-w-md rounded-xl border border-border bg-card shadow-lg"
+          >
+            <div className="flex items-center justify-between border-b border-border px-5 py-4">
+              <h2 className="text-base font-semibold text-foreground">
+                Lịch mở/đóng &amp; Lượt làm
+              </h2>
+              <button
+                type="button"
+                onClick={() => setScheduleExam(null)}
+                aria-label="Đóng"
+                className="rounded-lg p-1.5 text-muted-foreground hover:bg-muted"
+              >
+                <X className="h-4 w-4" aria-hidden="true" />
+              </button>
+            </div>
+            <div className="space-y-4 p-5">
+              <p className="text-sm font-medium text-foreground">
+                {scheduleExam.title}
+              </p>
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="mb-1 block text-xs font-medium text-foreground">
+                    Thời gian làm (phút)
+                  </label>
+                  <input
+                    type="number"
+                    min={1}
+                    max={360}
+                    required
+                    value={durationMinutes}
+                    onChange={(e) => setDurationMinutes(e.target.value)}
+                    className="w-full rounded-lg border border-border bg-background px-3 py-2 font-mono text-sm tabular-nums text-foreground"
+                  />
+                </div>
+                <div>
+                  <label className="mb-1 block text-xs font-medium text-foreground">
+                    Số lượt tối đa
+                  </label>
+                  <input
+                    type="number"
+                    min={1}
+                    placeholder="Không giới hạn"
+                    value={maxAttempts}
+                    onChange={(e) => setMaxAttempts(e.target.value)}
+                    className="w-full rounded-lg border border-border bg-background px-3 py-2 font-mono text-sm tabular-nums text-foreground"
+                  />
+                </div>
+              </div>
+              <div>
+                <label className="mb-1 block text-xs font-medium text-foreground">
+                  Mở đề lúc
+                </label>
+                <input
+                  type="datetime-local"
+                  value={openAt}
+                  onChange={(e) => setOpenAt(e.target.value)}
+                  className="w-full rounded-lg border border-border bg-background px-3 py-2 text-sm text-foreground"
+                />
+              </div>
+              <div>
+                <label className="mb-1 block text-xs font-medium text-foreground">
+                  Đóng đề lúc
+                </label>
+                <input
+                  type="datetime-local"
+                  value={closeAt}
+                  onChange={(e) => setCloseAt(e.target.value)}
+                  className="w-full rounded-lg border border-border bg-background px-3 py-2 text-sm text-foreground"
+                />
+              </div>
+              <label className="inline-flex cursor-pointer items-center gap-2 text-sm text-foreground">
+                <input
+                  type="checkbox"
+                  checked={enableProctoring}
+                  onChange={(e) => setEnableProctoring(e.target.checked)}
+                  className="h-4 w-4 rounded border-border accent-primary"
+                />
+                <span>Bật giám sát rời màn hình</span>
+              </label>
+            </div>
+            <div className="flex justify-end gap-2 border-t border-border px-5 py-3.5">
+              <button
+                type="button"
+                onClick={() => setScheduleExam(null)}
+                className="rounded-lg border border-border bg-card px-4 py-2 text-sm font-medium text-foreground hover:bg-muted"
+              >
+                Hủy
+              </button>
+              <button
+                type="submit"
+                disabled={savingSchedule}
+                className="inline-flex items-center gap-2 rounded-lg bg-primary px-4 py-2 text-sm font-medium text-on-primary hover:bg-primary-hover disabled:opacity-60"
+              >
+                {savingSchedule && (
+                  <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />
+                )}
+                <span>Lưu cập nhật</span>
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
+    </div>
+  );
+}

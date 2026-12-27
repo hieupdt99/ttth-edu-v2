@@ -11,6 +11,7 @@
     "seed:teacher": "tsx scripts/seed-teacher.ts"
   },
   "dependencies": {
+    "@google/genai": "^3.12.0",
     "@supabase/ssr": "^0.10.0",
     "@supabase/supabase-js": "^2.100.1",
     "katex": "^0.16.22",

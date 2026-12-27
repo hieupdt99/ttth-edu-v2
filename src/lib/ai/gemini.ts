@@ -1,0 +1,398 @@
+import "server-only";
+import {
+  GoogleGenAI,
+  type ImageContent,
+  type TextContent,
+} from "@google/genai";
+import { createAdminClient } from "@/lib/supabase/admin";
+
+const DEFAULT_PRIMARY_MODEL = "gemini-helium";
+const FALLBACK_MODEL = "gemini-3.5-flash-lite";
+const DEPRECATED_MODEL_PREFIXES = ["gemini-2.5-", "gemini-2.0-", "gemini-1.5-"];
+const MAX_RETRIES_PER_MODEL = 2;
+const RETRY_DELAY_MS = 2000;
+const MAX_IMAGE_BYTES = 10 * 1024 * 1024; // 10 MB
+
+const ALLOWED_IMAGE_MIME_TYPES = new Set([
+  "image/webp",
+  "image/jpeg",
+  "image/png",
+  "image/heic",
+  "image/heif",
+  "image/gif",
+]);
+
+export type GeminiInputPart = TextContent | ImageContent;
+
+export interface EssayImageInput {
+  imageBase64?: string;
+  mimeType?: string;
+  storagePath?: string;
+}
+
+export interface StructuredInteractionOptions {
+  input: string | GeminiInputPart[];
+  systemInstruction?: string;
+  schema: Record<string, unknown>;
+  maxOutputTokens?: number;
+  thinkingLevel?: "minimal" | "low" | "medium" | "high";
+}
+
+export interface StructuredInteractionResult<T> {
+  data: T;
+  model: string;
+}
+
+export class AiServiceError extends Error {
+  readonly status: number;
+
+  constructor(message: string, status = 500) {
+    super(message);
+    this.name = "AiServiceError";
+    this.status = status;
+  }
+}
+
+function getGeminiClient(): GoogleGenAI {
+  const apiKey = process.env.GEMINI_API_KEY?.trim();
+  if (!apiKey) {
+    throw new AiServiceError(
+      "Chưa cấu hình GEMINI_API_KEY trên máy chủ.",
+      503,
+    );
+  }
+  return new GoogleGenAI({ apiKey });
+}
+
+function resolveModels(): string[] {
+  const envModel = process.env.GEMINI_MODEL?.trim();
+  const isDeprecated =
+    envModel !== undefined &&
+    DEPRECATED_MODEL_PREFIXES.some((prefix) => envModel.startsWith(prefix));
+
+  const primary =
+    envModel && !isDeprecated ? envModel : DEFAULT_PRIMARY_MODEL;
+
+  return primary === FALLBACK_MODEL ? [primary] : [primary, FALLBACK_MODEL];
+}
+
+function sleep(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+function extractErrorStatus(err: unknown): number | null {
+  if (!err || typeof err !== "object") return null;
+  const candidate = err as {
+    status?: unknown;
+    statusCode?: unknown;
+    code?: unknown;
+    error?: { code?: unknown; status?: unknown };
+  };
+  for (const val of [
+    candidate.status,
+    candidate.statusCode,
+    candidate.code,
+    candidate.error?.code,
+    candidate.error?.status,
+  ]) {
+    if (typeof val === "number" && Number.isFinite(val)) return val;
+  }
+  return null;
+}
+
+function extractErrorText(err: unknown): string {
+  if (err instanceof Error) return err.message;
+  if (typeof err === "string") return err;
+  try {
+    return JSON.stringify(err);
+  } catch {
+    return String(err);
+  }
+}
+
+function isTransientError(err: unknown): boolean {
+  const status = extractErrorStatus(err);
+  if (
+    status === 429 ||
+    status === 500 ||
+    status === 502 ||
+    status === 503 ||
+    status === 504
+  ) {
+    return true;
+  }
+  const msg = extractErrorText(err).toLowerCase();
+  return (
+    msg.includes("503") ||
+    msg.includes("429") ||
+    msg.includes("unavailable") ||
+    msg.includes("resource_exhausted") ||
+    msg.includes("overloaded") ||
+    msg.includes("rate limit") ||
+    msg.includes("quota") ||
+    msg.includes("timeout") ||
+    msg.includes("econnreset") ||
+    msg.includes("fetch failed") ||
+    msg.includes("high demand")
+  );
+}
+
+function isModelNotFoundError(err: unknown): boolean {
+  const status = extractErrorStatus(err);
+  if (status === 404) return true;
+  const msg = extractErrorText(err).toLowerCase();
+  return (
+    msg.includes("not found") &&
+    (msg.includes("model") || msg.includes("404"))
+  );
+}
+
+function stripJsonCodeFence(raw: string): string {
+  const trimmed = raw.trim();
+  const match = trimmed.match(/^```(?:json)?\s*([\s\S]*?)\s*```$/i);
+  return match ? match[1].trim() : trimmed;
+}
+
+function parseJsonResponse<T>(rawText: string | undefined): T {
+  if (!rawText || !rawText.trim()) {
+    throw new AiServiceError("AI trả về nội dung rỗng, vui lòng thử lại.", 502);
+  }
+  const cleaned = stripJsonCodeFence(rawText);
+  try {
+    return JSON.parse(cleaned) as T;
+  } catch {
+    throw new AiServiceError(
+      "AI trả về dữ liệu JSON không hợp lệ, vui lòng thử lại.",
+      502,
+    );
+  }
+}
+
+export function toVietnameseAiError(err: unknown): {
+  status: number;
+  message: string;
+} {
+  if (err instanceof AiServiceError) {
+    return { status: err.status, message: err.message };
+  }
+
+  const status = extractErrorStatus(err);
+  const msg = extractErrorText(err).toLowerCase();
+
+  if (status === 401 || status === 403 || msg.includes("api key")) {
+    return {
+      status: 502,
+      message: "Khóa GEMINI_API_KEY không hợp lệ hoặc không có quyền truy cập.",
+    };
+  }
+  if (status === 429 || msg.includes("resource_exhausted") || msg.includes("quota")) {
+    return {
+      status: 429,
+      message: "Hệ thống AI đang quá tải hoặc vượt hạn mức. Vui lòng thử lại sau ít phút.",
+    };
+  }
+  if (status === 503 || msg.includes("overloaded") || msg.includes("unavailable")) {
+    return {
+      status: 503,
+      message: "Dịch vụ AI tạm thời bận (503). Vui lòng thử lại sau giây lát.",
+    };
+  }
+  if (status === 400) {
+    return {
+      status: 400,
+      message: "Dữ liệu gửi lên AI chưa hợp lệ. Vui lòng kiểm tra lại nội dung hoặc ảnh.",
+    };
+  }
+  return {
+    status: 502,
+    message: "Không thể kết nối dịch vụ AI lúc này. Vui lòng thử lại sau.",
+  };
+}
+
+export async function runStructuredInteraction<T>(
+  options: StructuredInteractionOptions,
+): Promise<StructuredInteractionResult<T>> {
+  const ai = getGeminiClient();
+  const models = resolveModels();
+  let lastError: unknown = null;
+
+  for (let mIdx = 0; mIdx < models.length; mIdx += 1) {
+    const model = models[mIdx];
+
+    for (let attempt = 0; attempt <= MAX_RETRIES_PER_MODEL; attempt += 1) {
+      try {
+        const generationConfig =
+          options.maxOutputTokens || options.thinkingLevel
+            ? {
+                ...(options.maxOutputTokens
+                  ? { max_output_tokens: options.maxOutputTokens }
+                  : {}),
+                ...(options.thinkingLevel
+                  ? { thinking_level: options.thinkingLevel }
+                  : {}),
+              }
+            : undefined;
+
+        const interaction = await ai.interactions.create({
+          model,
+          input: options.input,
+          system_instruction: options.systemInstruction,
+          response_format: {
+            type: "text",
+            mime_type: "application/json",
+            schema: options.schema,
+          },
+          ...(generationConfig ? { generation_config: generationConfig } : {}),
+          store: false,
+        });
+
+        const parsed = parseJsonResponse<T>(interaction.output_text);
+        return { data: parsed, model };
+      } catch (err) {
+        lastError = err;
+
+        if (isModelNotFoundError(err) && mIdx < models.length - 1) {
+          console.warn(
+            `[AI] Model ${model} unavailable, switching to fallback ${models[mIdx + 1]}.`,
+          );
+          break;
+        }
+
+        const retryable = isTransientError(err);
+        if (!retryable) {
+          if (err instanceof AiServiceError && mIdx < models.length - 1 && attempt === 0) {
+            console.warn(
+              `[AI] Model ${model} returned invalid JSON, retrying fallback ${models[mIdx + 1]}.`,
+            );
+            break;
+          }
+          const mapped = toVietnameseAiError(err);
+          throw new AiServiceError(mapped.message, mapped.status);
+        }
+
+        if (attempt < MAX_RETRIES_PER_MODEL) {
+          console.warn(
+            `[AI] Transient error on ${model} (attempt ${attempt + 1}/${MAX_RETRIES_PER_MODEL + 1}), retrying in ${RETRY_DELAY_MS}ms.`,
+          );
+          await sleep(RETRY_DELAY_MS);
+        } else if (mIdx < models.length - 1) {
+          console.warn(
+            `[AI] Exhausted retries on ${model}, switching to fallback ${models[mIdx + 1]}.`,
+          );
+        }
+      }
+    }
+  }
+
+  console.error("[AI] All Gemini attempts failed:", lastError);
+  const mapped = toVietnameseAiError(lastError);
+  throw new AiServiceError(mapped.message, mapped.status);
+}
+
+function normalizeMimeType(
+  rawMime: string | undefined,
+  fallbackPath?: string,
+): string {
+  const cleaned = rawMime?.split(";")[0]?.trim().toLowerCase();
+  if (cleaned === "image/jpg") return "image/jpeg";
+  if (cleaned && ALLOWED_IMAGE_MIME_TYPES.has(cleaned)) return cleaned;
+
+  if (fallbackPath) {
+    const lower = fallbackPath.toLowerCase();
+    if (lower.endsWith(".webp")) return "image/webp";
+    if (lower.endsWith(".png")) return "image/png";
+    if (lower.endsWith(".jpg") || lower.endsWith(".jpeg")) return "image/jpeg";
+    if (lower.endsWith(".heic")) return "image/heic";
+    if (lower.endsWith(".heif")) return "image/heif";
+    if (lower.endsWith(".gif")) return "image/gif";
+  }
+
+  return "image/jpeg";
+}
+
+function estimateBase64Bytes(base64: string): number {
+  const padding = base64.endsWith("==") ? 2 : base64.endsWith("=") ? 1 : 0;
+  return Math.floor((base64.length * 3) / 4) - padding;
+}
+
+function isSafeStoragePath(storagePath: string): boolean {
+  const trimmed = storagePath.trim();
+  if (!trimmed || trimmed.startsWith("/") || trimmed.includes("\\")) {
+    return false;
+  }
+  const parts = trimmed.split("/");
+  return parts.every((part) => part.length > 0 && part !== "." && part !== "..");
+}
+
+export async function loadImagePart(
+  input: EssayImageInput,
+): Promise<ImageContent> {
+  const rawBase64 = input.imageBase64?.trim();
+  if (rawBase64) {
+    let data = rawBase64;
+    let detectedMime = input.mimeType;
+
+    const dataUrlMatch = rawBase64.match(/^data:([^;]+);base64,([\s\S]+)$/);
+    if (dataUrlMatch) {
+      detectedMime = dataUrlMatch[1];
+      data = dataUrlMatch[2];
+    }
+
+    data = data.replace(/\s+/g, "");
+    if (!data) {
+      throw new AiServiceError("Dữ liệu ảnh base64 không hợp lệ.", 400);
+    }
+    if (estimateBase64Bytes(data) > MAX_IMAGE_BYTES) {
+      throw new AiServiceError("Kích thước ảnh vượt quá giới hạn 10 MB.", 400);
+    }
+
+    const mimeType = normalizeMimeType(detectedMime);
+    if (!ALLOWED_IMAGE_MIME_TYPES.has(mimeType)) {
+      throw new AiServiceError("Định dạng ảnh không được hỗ trợ.", 400);
+    }
+
+    return {
+      type: "image",
+      mime_type: mimeType,
+      data,
+    };
+  }
+
+  const storagePath = input.storagePath?.trim();
+  if (storagePath) {
+    if (!isSafeStoragePath(storagePath)) {
+      throw new AiServiceError("Đường dẫn ảnh bài làm không hợp lệ.", 400);
+    }
+
+    const admin = createAdminClient();
+    const { data: blob, error } = await admin.storage
+      .from("essay-submissions")
+      .download(storagePath);
+
+    if (error || !blob) {
+      throw new AiServiceError(
+        "Không thể tải ảnh bài làm từ kho lưu trữ.",
+        404,
+      );
+    }
+
+    if (blob.size > MAX_IMAGE_BYTES) {
+      throw new AiServiceError("Kích thước ảnh bài làm vượt quá giới hạn 10 MB.", 400);
+    }
+
+    const arrayBuffer = await blob.arrayBuffer();
+    const base64 = Buffer.from(arrayBuffer).toString("base64");
+    const mimeType = normalizeMimeType(blob.type || input.mimeType, storagePath);
+
+    return {
+      type: "image",
+      mime_type: mimeType,
+      data: base64,
+    };
+  }
+
+  throw new AiServiceError(
+    "Thiếu dữ liệu ảnh (imageBase64 hoặc storagePath).",
+    400,
+  );
+}

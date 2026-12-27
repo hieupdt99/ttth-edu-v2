@@ -1,0 +1,519 @@
+"use client";
+
+import { useEffect, useRef, useState, type ChangeEvent } from "react";
+import {
+  AlertCircle,
+  Camera,
+  CheckCircle2,
+  Eye,
+  ImagePlus,
+  Loader2,
+  RefreshCw,
+  RotateCw,
+  Trash2,
+  X,
+} from "lucide-react";
+import { createClient } from "@/lib/supabase/client";
+import {
+  compressImageToBlob,
+  formatFileSize,
+  rotateImageBlob90,
+} from "./imageUtils";
+import type { UploadedEssayImage } from "./types";
+
+interface EssayImageUploaderProps {
+  examId: string;
+  userId: string;
+  questionId: string;
+  images: UploadedEssayImage[];
+  onImagesChange: (
+    questionId: string,
+    updater: (prev: UploadedEssayImage[]) => UploadedEssayImage[],
+  ) => void;
+  onFilePickerOpen: () => void;
+  onFilePickerClose: () => void;
+  disabled?: boolean;
+}
+
+export function EssayImageUploader({
+  examId,
+  userId,
+  questionId,
+  images,
+  onImagesChange,
+  onFilePickerOpen,
+  onFilePickerClose,
+  disabled = false,
+}: EssayImageUploaderProps) {
+  const cameraInputRef = useRef<HTMLInputElement | null>(null);
+  const galleryInputRef = useRef<HTMLInputElement | null>(null);
+  const [rotatingId, setRotatingId] = useState<string | null>(null);
+  const [previewImage, setPreviewImage] = useState<UploadedEssayImage | null>(
+    null,
+  );
+
+  // Lắng nghe sự kiện `cancel` gốc khi HS đóng trình chọn ảnh mà không chọn file
+  useEffect(() => {
+    const camEl = cameraInputRef.current;
+    const galEl = galleryInputRef.current;
+    const handleCancel = () => {
+      onFilePickerClose();
+    };
+    camEl?.addEventListener("cancel", handleCancel);
+    galEl?.addEventListener("cancel", handleCancel);
+    return () => {
+      camEl?.removeEventListener("cancel", handleCancel);
+      galEl?.removeEventListener("cancel", handleCancel);
+    };
+  }, [onFilePickerClose]);
+
+  async function uploadCompressedBlob(
+    localId: string,
+    blob: Blob,
+    mimeType: string,
+    ext: "webp" | "jpg",
+  ) {
+    const supabase = createClient();
+    const storagePath = `${examId}/${userId}/${questionId}/${crypto.randomUUID()}.${ext}`;
+
+    onImagesChange(questionId, (prev) =>
+      prev.map((img) =>
+        img.localId === localId
+          ? {
+              ...img,
+              status: "uploading",
+              errorMessage: undefined,
+              blob,
+              fileSizeBytes: blob.size,
+            }
+          : img,
+      ),
+    );
+
+    const { error } = await supabase.storage
+      .from("essay-submissions")
+      .upload(storagePath, blob, {
+        contentType: mimeType,
+        upsert: false,
+      });
+
+    if (error) {
+      onImagesChange(questionId, (prev) =>
+        prev.map((img) =>
+          img.localId === localId
+            ? {
+                ...img,
+                status: "error",
+                errorMessage: "Tải ảnh lên thất bại. Vui lòng thử lại.",
+              }
+            : img,
+        ),
+      );
+      return null;
+    }
+
+    onImagesChange(questionId, (prev) =>
+      prev.map((img) =>
+        img.localId === localId
+          ? {
+              ...img,
+              status: "uploaded",
+              storagePath,
+              fileSizeBytes: blob.size,
+              blob,
+              errorMessage: undefined,
+            }
+          : img,
+      ),
+    );
+
+    return storagePath;
+  }
+
+  async function handleFilesSelected(e: ChangeEvent<HTMLInputElement>) {
+    const files = Array.from(e.target.files ?? []);
+    // Reset value để có thể chọn lại cùng 1 ảnh nếu cần
+    e.target.value = "";
+    onFilePickerClose();
+
+    if (files.length === 0) return;
+
+    for (const file of files) {
+      if (!file.type.startsWith("image/")) continue;
+
+      const localId = crypto.randomUUID();
+      const tempPreviewUrl = URL.createObjectURL(file);
+
+      onImagesChange(questionId, (prev) => [
+        ...prev,
+        {
+          localId,
+          questionId,
+          storagePath: null,
+          fileSizeBytes: file.size,
+          previewUrl: tempPreviewUrl,
+          blob: null,
+          status: "compressing",
+        },
+      ]);
+
+      try {
+        const compressed = await compressImageToBlob(file);
+        const compressedPreviewUrl = URL.createObjectURL(compressed.blob);
+        URL.revokeObjectURL(tempPreviewUrl);
+
+        onImagesChange(questionId, (prev) =>
+          prev.map((img) =>
+            img.localId === localId
+              ? {
+                  ...img,
+                  previewUrl: compressedPreviewUrl,
+                  blob: compressed.blob,
+                  fileSizeBytes: compressed.blob.size,
+                }
+              : img,
+          ),
+        );
+
+        await uploadCompressedBlob(
+          localId,
+          compressed.blob,
+          compressed.mimeType,
+          compressed.ext,
+        );
+      } catch (err) {
+        const message =
+          err instanceof Error
+            ? err.message
+            : "Không thể xử lý ảnh. Vui lòng thử lại.";
+        onImagesChange(questionId, (prev) =>
+          prev.map((img) =>
+            img.localId === localId
+              ? { ...img, status: "error", errorMessage: message }
+              : img,
+          ),
+        );
+      }
+    }
+  }
+
+  async function handleRetry(image: UploadedEssayImage) {
+    if (!image.blob) return;
+    const isWebp = image.blob.type === "image/webp";
+    await uploadCompressedBlob(
+      image.localId,
+      image.blob,
+      image.blob.type || (isWebp ? "image/webp" : "image/jpeg"),
+      isWebp ? "webp" : "jpg",
+    );
+  }
+
+  async function handleRotate(image: UploadedEssayImage) {
+    if (!image.blob || rotatingId) return;
+    setRotatingId(image.localId);
+    const oldPath = image.storagePath;
+    const oldPreviewUrl = image.previewUrl;
+
+    try {
+      const rotated = await rotateImageBlob90(image.blob);
+      const newPreviewUrl = URL.createObjectURL(rotated.blob);
+
+      onImagesChange(questionId, (prev) =>
+        prev.map((img) =>
+          img.localId === image.localId
+            ? {
+                ...img,
+                previewUrl: newPreviewUrl,
+                blob: rotated.blob,
+                fileSizeBytes: rotated.blob.size,
+                status: "uploading",
+                errorMessage: undefined,
+              }
+            : img,
+        ),
+      );
+
+      const newPath = await uploadCompressedBlob(
+        image.localId,
+        rotated.blob,
+        rotated.mimeType,
+        rotated.ext,
+      );
+
+      URL.revokeObjectURL(oldPreviewUrl);
+
+      if (newPath && oldPath) {
+        const supabase = createClient();
+        await supabase.storage.from("essay-submissions").remove([oldPath]);
+      }
+
+      if (previewImage?.localId === image.localId) {
+        setPreviewImage((prev) =>
+          prev
+            ? {
+                ...prev,
+                previewUrl: newPreviewUrl,
+                storagePath: newPath,
+                fileSizeBytes: rotated.blob.size,
+                blob: rotated.blob,
+              }
+            : null,
+        );
+      }
+    } catch {
+      onImagesChange(questionId, (prev) =>
+        prev.map((img) =>
+          img.localId === image.localId
+            ? {
+                ...img,
+                status: "error",
+                errorMessage: "Không thể xoay ảnh. Vui lòng thử lại.",
+              }
+            : img,
+        ),
+      );
+    } finally {
+      setRotatingId(null);
+    }
+  }
+
+  async function handleDelete(image: UploadedEssayImage) {
+    onImagesChange(questionId, (prev) =>
+      prev.filter((img) => img.localId !== image.localId),
+    );
+    URL.revokeObjectURL(image.previewUrl);
+
+    if (previewImage?.localId === image.localId) {
+      setPreviewImage(null);
+    }
+
+    if (image.storagePath) {
+      const supabase = createClient();
+      await supabase.storage
+        .from("essay-submissions")
+        .remove([image.storagePath]);
+    }
+  }
+
+  function triggerCamera() {
+    if (disabled) return;
+    onFilePickerOpen();
+    cameraInputRef.current?.click();
+  }
+
+  function triggerGallery() {
+    if (disabled) return;
+    onFilePickerOpen();
+    galleryInputRef.current?.click();
+  }
+
+  return (
+    <div className="space-y-3 rounded-xl border border-dashed border-border bg-background/70 p-4">
+      <div className="flex flex-wrap items-center gap-2.5">
+        <input
+          ref={cameraInputRef}
+          type="file"
+          accept="image/*"
+          capture="environment"
+          className="sr-only"
+          onClick={onFilePickerOpen}
+          onChange={handleFilesSelected}
+          disabled={disabled}
+        />
+        <input
+          ref={galleryInputRef}
+          type="file"
+          accept="image/*"
+          multiple
+          className="sr-only"
+          onClick={onFilePickerOpen}
+          onChange={handleFilesSelected}
+          disabled={disabled}
+        />
+
+        <button
+          type="button"
+          onClick={triggerCamera}
+          disabled={disabled}
+          className="inline-flex min-h-[42px] items-center gap-2 rounded-lg bg-primary px-4 py-2 text-sm font-semibold text-on-primary transition-colors hover:bg-primary-hover disabled:opacity-60"
+        >
+          <Camera className="h-4 w-4" aria-hidden="true" />
+          Chụp ảnh bài làm
+        </button>
+
+        <button
+          type="button"
+          onClick={triggerGallery}
+          disabled={disabled}
+          className="inline-flex min-h-[42px] items-center gap-2 rounded-lg border border-border bg-card px-4 py-2 text-sm font-medium text-foreground transition-colors hover:bg-muted disabled:opacity-60"
+        >
+          <ImagePlus className="h-4 w-4 text-secondary" aria-hidden="true" />
+          Chọn ảnh từ máy
+        </button>
+
+        <span className="text-xs text-muted-foreground">
+          Tự động nén &lt; 1 MB · Có thể nộp nhiều trang
+        </span>
+      </div>
+
+      {images.length > 0 && (
+        <div className="grid grid-cols-2 gap-3 sm:grid-cols-3">
+          {images.map((img, idx) => (
+            <div
+              key={img.localId}
+              className="overflow-hidden rounded-lg border border-border bg-card"
+            >
+              <button
+                type="button"
+                onClick={() => setPreviewImage(img)}
+                className="group relative block aspect-[4/3] w-full overflow-hidden bg-muted"
+                aria-label={`Xem lớn ảnh trang ${idx + 1}`}
+              >
+                {/* eslint-disable-next-line @next/next/no-img-element */}
+                <img
+                  src={img.previewUrl}
+                  alt={`Bài làm tự luận trang ${idx + 1}`}
+                  className="h-full w-full object-cover"
+                />
+                <span className="absolute left-1.5 top-1.5 rounded bg-foreground/75 px-1.5 py-0.5 font-mono text-[11px] font-medium tabular-nums text-white">
+                  Trang {idx + 1}
+                </span>
+                <span className="absolute inset-0 flex items-center justify-center bg-foreground/0 transition-colors group-hover:bg-foreground/20">
+                  <Eye
+                    className="h-5 w-5 text-white opacity-0 transition-opacity group-hover:opacity-100"
+                    aria-hidden="true"
+                  />
+                </span>
+              </button>
+
+              <div className="space-y-1.5 p-2">
+                <div className="flex items-center justify-between gap-1 text-[11px]">
+                  <span className="font-mono tabular-nums text-muted-foreground">
+                    {formatFileSize(img.fileSizeBytes)}
+                  </span>
+
+                  {img.status === "compressing" && (
+                    <span className="inline-flex items-center gap-1 text-secondary">
+                      <Loader2
+                        className="h-3 w-3 animate-spin"
+                        aria-hidden="true"
+                      />
+                      Đang nén...
+                    </span>
+                  )}
+                  {img.status === "uploading" && (
+                    <span className="inline-flex items-center gap-1 text-secondary">
+                      <Loader2
+                        className="h-3 w-3 animate-spin"
+                        aria-hidden="true"
+                      />
+                      Đang tải...
+                    </span>
+                  )}
+                  {img.status === "uploaded" && (
+                    <span className="inline-flex items-center gap-1 font-medium text-success">
+                      <CheckCircle2 className="h-3 w-3" aria-hidden="true" />
+                      Đã tải
+                    </span>
+                  )}
+                  {img.status === "error" && (
+                    <span className="inline-flex items-center gap-1 font-medium text-destructive">
+                      <AlertCircle className="h-3 w-3" aria-hidden="true" />
+                      Lỗi
+                    </span>
+                  )}
+                </div>
+
+                {img.errorMessage && (
+                  <p className="text-[11px] leading-snug text-destructive">
+                    {img.errorMessage}
+                  </p>
+                )}
+
+                <div className="flex items-center gap-1">
+                  {img.status === "error" && img.blob ? (
+                    <button
+                      type="button"
+                      onClick={() => handleRetry(img)}
+                      disabled={disabled}
+                      className="inline-flex flex-1 items-center justify-center gap-1 rounded-md border border-border bg-card px-2 py-1 text-xs font-medium text-foreground hover:bg-muted disabled:opacity-50"
+                    >
+                      <RefreshCw className="h-3 w-3" aria-hidden="true" />
+                      Thử lại
+                    </button>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={() => handleRotate(img)}
+                      disabled={
+                        disabled ||
+                        !img.blob ||
+                        rotatingId === img.localId ||
+                        img.status === "compressing" ||
+                        img.status === "uploading"
+                      }
+                      className="inline-flex flex-1 items-center justify-center gap-1 rounded-md border border-border bg-card px-2 py-1 text-xs font-medium text-foreground hover:bg-muted disabled:opacity-50"
+                      title="Xoay ảnh 90°"
+                    >
+                      <RotateCw
+                        className={`h-3 w-3 ${rotatingId === img.localId ? "animate-spin" : ""}`}
+                        aria-hidden="true"
+                      />
+                      Xoay 90°
+                    </button>
+                  )}
+
+                  <button
+                    type="button"
+                    onClick={() => handleDelete(img)}
+                    disabled={disabled}
+                    className="inline-flex items-center justify-center rounded-md border border-border bg-card p-1 text-destructive hover:bg-destructive-soft disabled:opacity-50"
+                    aria-label={`Xóa ảnh trang ${idx + 1}`}
+                    title="Xóa ảnh"
+                  >
+                    <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
+                  </button>
+                </div>
+              </div>
+            </div>
+          ))}
+        </div>
+      )}
+
+      {previewImage && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-foreground/75 p-4"
+          role="dialog"
+          aria-modal="true"
+          aria-label="Xem trước ảnh bài làm"
+          onClick={() => setPreviewImage(null)}
+        >
+          <div
+            className="relative max-h-[90vh] max-w-4xl overflow-hidden rounded-xl bg-card p-3"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="mb-2 flex items-center justify-between gap-4">
+              <span className="font-mono text-xs tabular-nums text-muted-foreground">
+                Dung lượng: {formatFileSize(previewImage.fileSizeBytes)}
+              </span>
+              <button
+                type="button"
+                onClick={() => setPreviewImage(null)}
+                className="inline-flex h-8 w-8 items-center justify-center rounded-lg border border-border text-foreground hover:bg-muted"
+                aria-label="Đóng xem trước"
+              >
+                <X className="h-4 w-4" aria-hidden="true" />
+              </button>
+            </div>
+            {/* eslint-disable-next-line @next/next/no-img-element */}
+            <img
+              src={previewImage.previewUrl}
+              alt="Xem lớn ảnh bài làm tự luận"
+              className="max-h-[78vh] w-auto rounded-lg object-contain"
+            />
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}

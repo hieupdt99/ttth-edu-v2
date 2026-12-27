@@ -1,0 +1,135 @@
+import { NextResponse } from "next/server";
+import { isUuid, requireTeacher } from "../../_auth";
+import { createAdminClient } from "@/lib/supabase/admin";
+
+type RouteContext = { params: Promise<{ id: string }> };
+
+export async function GET(_request: Request, context: RouteContext) {
+  const auth = await requireTeacher();
+  if (!auth.ok) return auth.response;
+
+  const { id } = await context.params;
+  if (!isUuid(id)) {
+    return NextResponse.json(
+      { error: "Mã bài nộp không hợp lệ." },
+      { status: 400 },
+    );
+  }
+
+  const admin = createAdminClient();
+  const { data: submission, error: subError } = await admin
+    .from("exam_submissions")
+    .select(
+      "*, profiles(id, full_name, username, classes(id, name, grade)), mock_exams(id, title, grade, duration_minutes, enable_proctoring)",
+    )
+    .eq("id", id)
+    .maybeSingle();
+
+  if (subError || !submission) {
+    return NextResponse.json(
+      { error: "Không tìm thấy bài nộp." },
+      { status: 404 },
+    );
+  }
+
+  const [
+    { data: questions },
+    { data: images },
+    { data: nextPendingRows },
+  ] = await Promise.all([
+    admin
+      .from("exam_questions")
+      .select("*")
+      .eq("exam_id", submission.exam_id)
+      .order("order_index", { ascending: true }),
+    admin
+      .from("essay_images")
+      .select("*")
+      .eq("submission_id", id)
+      .order("order_index", { ascending: true }),
+    admin
+      .from("exam_submissions")
+      .select("id")
+      .eq("exam_id", submission.exam_id)
+      .eq("status", "pending_essay")
+      .neq("id", id)
+      .order("submitted_at", { ascending: true })
+      .limit(1),
+  ]);
+
+  // Create Signed URLs (1 hour) for private essay-submissions bucket
+  const signedImages = await Promise.all(
+    (images ?? []).map(async (img) => {
+      const { data: signed } = await admin.storage
+        .from("essay-submissions")
+        .createSignedUrl(img.storage_path, 3600);
+      return {
+        ...img,
+        signed_url: signed?.signedUrl ?? null,
+      };
+    }),
+  );
+
+  const profRaw = submission.profiles as unknown;
+  const prof = Array.isArray(profRaw) ? profRaw[0] : profRaw;
+  const pObj =
+    prof && typeof prof === "object"
+      ? (prof as {
+          id: string;
+          full_name: string;
+          username: string | null;
+          classes?: unknown;
+        })
+      : null;
+  const clsRaw = pObj?.classes;
+  const cls = Array.isArray(clsRaw) ? clsRaw[0] : clsRaw;
+  const cObj =
+    cls && typeof cls === "object" && "name" in cls
+      ? (cls as { id: string; name: string; grade: number })
+      : null;
+
+  const examRaw = submission.mock_exams as unknown;
+  const examObj = Array.isArray(examRaw) ? examRaw[0] : examRaw;
+  const eObj =
+    examObj && typeof examObj === "object" && "id" in examObj
+      ? (examObj as {
+          id: string;
+          title: string;
+          grade: number;
+          duration_minutes: number;
+          enable_proctoring: boolean;
+        })
+      : null;
+
+  return NextResponse.json({
+    submission: {
+      id: submission.id,
+      exam_id: submission.exam_id,
+      student_id: submission.student_id,
+      attempt_number: submission.attempt_number,
+      status: submission.status,
+      answers: submission.answers,
+      auto_score: Number(submission.auto_score ?? 0),
+      essay_score: Number(submission.essay_score ?? 0),
+      total_score: Number(submission.total_score ?? 0),
+      essay_grades: submission.essay_grades,
+      tab_switch_count: submission.tab_switch_count ?? 0,
+      total_away_seconds: submission.total_away_seconds ?? 0,
+      focus_logs: submission.focus_logs,
+      essay_images_cleaned: submission.essay_images_cleaned,
+      started_at: submission.started_at,
+      submitted_at: submission.submitted_at,
+      graded_at: submission.graded_at,
+      student: {
+        id: pObj?.id ?? submission.student_id,
+        full_name: pObj?.full_name ?? "Học sinh",
+        username: pObj?.username ?? "",
+        class_name: cObj?.name ?? "Chưa phân lớp",
+      },
+      exam: eObj,
+    },
+    questions: questions ?? [],
+    essayImages: signedImages,
+    nextPendingSubmissionId: nextPendingRows?.[0]?.id ?? null,
+  });
+}

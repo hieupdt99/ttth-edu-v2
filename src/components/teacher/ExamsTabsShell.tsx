@@ -1,7 +1,13 @@
 "use client";
 
-import { useState } from "react";
-import { ClipboardCheck, FileCheck2, Upload } from "lucide-react";
+import { useCallback, useEffect, useMemo, useState } from "react";
+import { ClipboardCheck, FileCheck2, Loader2, Upload } from "lucide-react";
+import type { ExamSummary } from "./types";
+import { UploadAndDraftsTab } from "./UploadAndDraftsTab";
+import { PublishedExamsTab } from "./PublishedExamsTab";
+import { SubmissionsTab } from "./SubmissionsTab";
+import { ExamStatsModal } from "./ExamStatsModal";
+import { EssayGradingModal } from "./EssayGradingModal";
 
 type ExamsTabKey = "upload" | "published" | "submissions";
 
@@ -15,12 +21,72 @@ const TABS: Array<{
   { key: "submissions", label: "Quản lý bài nộp", icon: ClipboardCheck },
 ];
 
-export function ExamsTabsShell() {
-  const [activeTab, setActiveTab] = useState<ExamsTabKey>("published");
+interface ExamsTabsShellProps {
+  initialTab?: ExamsTabKey;
+  initialExamId?: string;
+}
+
+export function ExamsTabsShell({
+  initialTab = "published",
+  initialExamId,
+}: ExamsTabsShellProps) {
+  const [activeTab, setActiveTab] = useState<ExamsTabKey>(initialTab);
+  const [exams, setExams] = useState<ExamSummary[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
+
+  const [selectedSubmissionExamId, setSelectedSubmissionExamId] = useState<
+    string | undefined
+  >(initialExamId);
+  const [statsExamId, setStatsExamId] = useState<string | null>(null);
+  const [gradingSubmissionId, setGradingSubmissionId] = useState<string | null>(
+    null,
+  );
+  const [submissionsRefreshToken, setSubmissionsRefreshToken] = useState(0);
+
+  const loadExams = useCallback(async () => {
+    setLoading(true);
+    setError(null);
+    try {
+      const res = await fetch("/api/teacher/exams");
+      const data = (await res.json()) as {
+        exams?: ExamSummary[];
+        error?: string;
+      };
+      if (!res.ok) {
+        throw new Error(data.error || "Không thể tải danh sách đề thi.");
+      }
+      setExams(data.exams ?? []);
+    } catch (err) {
+      setError(
+        err instanceof Error ? err.message : "Lỗi tải danh sách đề thi.",
+      );
+    } finally {
+      setLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    void loadExams();
+  }, [loadExams]);
+
+  const draftExams = useMemo(
+    () => exams.filter((e) => e.status === "draft"),
+    [exams],
+  );
+  const publishedExams = useMemo(
+    () => exams.filter((e) => e.status === "published" || e.status === "closed"),
+    [exams],
+  );
+
+  function handleOpenSubmissions(examId: string) {
+    setSelectedSubmissionExamId(examId);
+    setActiveTab("submissions");
+  }
 
   return (
     <div className="space-y-5">
-      {/* Header + 3 tabs on a single horizontal row (no sticky toolbar, no verbose helper text) */}
+      {/* Header + 3 tabs on 1 horizontal row (no sticky toolbar, no verbose subtitle) */}
       <div className="space-y-4">
         <h1 className="text-2xl font-bold tracking-tight text-foreground">
           Quản lí đề thi thử
@@ -34,6 +100,12 @@ export function ExamsTabsShell() {
           {TABS.map((tab) => {
             const Icon = tab.icon;
             const selected = activeTab === tab.key;
+            const countBadge =
+              tab.key === "upload"
+                ? draftExams.length
+                : tab.key === "published"
+                  ? publishedExams.length
+                  : undefined;
             return (
               <button
                 key={tab.key}
@@ -49,59 +121,77 @@ export function ExamsTabsShell() {
               >
                 <Icon className="h-4 w-4" aria-hidden="true" />
                 <span>{tab.label}</span>
+                {typeof countBadge === "number" && (
+                  <span
+                    className={`rounded-full px-1.5 py-0.5 font-mono text-[11px] tabular-nums ${
+                      selected
+                        ? "bg-sky-50 text-secondary"
+                        : "bg-muted text-muted-foreground"
+                    }`}
+                  >
+                    {countBadge}
+                  </span>
+                )}
               </button>
             );
           })}
         </div>
       </div>
 
-      {/* Tab Content Placeholders ready for Milestone 2 */}
-      {activeTab === "upload" && (
-        <section className="rounded-xl border border-dashed border-border bg-card p-10 text-center">
-          <Upload className="mx-auto mb-3 h-8 w-8 text-muted-foreground" aria-hidden="true" />
-          <p className="text-sm font-semibold text-foreground">
-            Chưa có đề thi chờ duyệt
-          </p>
-          <p className="mt-1 text-xs text-muted-foreground">
-            Bộ tải file .tex, nhận diện 4 dạng câu hỏi và AI phân loại 79 bài sẽ
-            được tích hợp ở Mốc 2.
-          </p>
-        </section>
+      {error && (
+        <div className="rounded-lg border border-destructive/30 bg-destructive-soft px-4 py-2.5 text-sm text-destructive">
+          {error}
+        </div>
       )}
 
-      {activeTab === "published" && (
-        <section className="grid grid-cols-1 gap-4 lg:grid-cols-2">
-          <div className="rounded-xl border border-dashed border-border bg-card p-10 text-center lg:col-span-2">
-            <FileCheck2
-              className="mx-auto mb-3 h-8 w-8 text-muted-foreground"
-              aria-hidden="true"
+      {loading && exams.length === 0 ? (
+        <div className="flex items-center justify-center gap-2 rounded-xl border border-border bg-card py-14 text-sm text-muted-foreground">
+          <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />
+          <span>Đang tải đề thi thử...</span>
+        </div>
+      ) : (
+        <>
+          {activeTab === "upload" && (
+            <UploadAndDraftsTab
+              draftExams={draftExams}
+              onRefresh={loadExams}
             />
-            <p className="text-sm font-semibold text-foreground">
-              Chưa có đề thi nào được xuất bản
-            </p>
-            <p className="mt-1 text-xs text-muted-foreground">
-              Danh sách đề thi đã xuất bản sẽ hiển thị theo lưới thẻ 2 cột tại
-              đây.
-            </p>
-          </div>
-        </section>
+          )}
+
+          {activeTab === "published" && (
+            <PublishedExamsTab
+              exams={publishedExams}
+              onRefresh={loadExams}
+              onOpenSubmissions={handleOpenSubmissions}
+              onOpenStats={(id) => setStatsExamId(id)}
+            />
+          )}
+
+          {activeTab === "submissions" && (
+            <SubmissionsTab
+              exams={exams}
+              initialExamId={selectedSubmissionExamId}
+              onOpenGrade={(id) => setGradingSubmissionId(id)}
+              refreshToken={submissionsRefreshToken}
+            />
+          )}
+        </>
       )}
 
-      {activeTab === "submissions" && (
-        <section className="rounded-xl border border-dashed border-border bg-card p-10 text-center">
-          <ClipboardCheck
-            className="mx-auto mb-3 h-8 w-8 text-muted-foreground"
-            aria-hidden="true"
-          />
-          <p className="text-sm font-semibold text-foreground">
-            Chưa có bài nộp nào
-          </p>
-          <p className="mt-1 text-xs text-muted-foreground">
-            Danh sách bài nộp, chấm tự luận 2 cột và xuất Excel sẽ hiển thị tại
-            đây.
-          </p>
-        </section>
-      )}
+      <ExamStatsModal
+        examId={statsExamId}
+        onClose={() => setStatsExamId(null)}
+      />
+
+      <EssayGradingModal
+        submissionId={gradingSubmissionId}
+        onClose={() => setGradingSubmissionId(null)}
+        onSaved={() => {
+          setSubmissionsRefreshToken((n) => n + 1);
+          void loadExams();
+        }}
+        onNavigateSubmission={(nextId) => setGradingSubmissionId(nextId)}
+      />
     </div>
   );
 }

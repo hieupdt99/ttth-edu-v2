@@ -1,20 +1,7 @@
 import Link from "next/link";
-import {
-  ArrowRight,
-  ClipboardCheck,
-  FileText,
-  HardDrive,
-  Users,
-} from "lucide-react";
+import { ArrowRight, ClipboardCheck, FileText, Users } from "lucide-react";
 import { createClient } from "@/lib/supabase/server";
-
-const ONE_GB_BYTES = 1024 * 1024 * 1024;
-
-function formatBytes(bytes: number) {
-  if (bytes < 1024) return `${bytes} B`;
-  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
-  return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
-}
+import { DashboardStorageCard } from "@/components/teacher/DashboardStorageCard";
 
 export default async function TeacherDashboardPage() {
   const supabase = await createClient();
@@ -43,7 +30,6 @@ export default async function TeacherDashboardPage() {
     (sum, row) => sum + (row.file_size_bytes ?? 0),
     0,
   );
-  const usagePercent = Math.min(100, (usedBytes / ONE_GB_BYTES) * 100);
 
   const stats = [
     {
@@ -63,13 +49,6 @@ export default async function TeacherDashboardPage() {
       value: String(pendingCount ?? 0),
       icon: ClipboardCheck,
       tone: "text-warning bg-warning-soft",
-    },
-    {
-      label: "Dung lượng ảnh / 1 GB",
-      value: formatBytes(usedBytes),
-      sub: `${usagePercent.toFixed(1)}% hạn mức miễn phí`,
-      icon: HardDrive,
-      tone: "text-success bg-success-soft",
     },
   ];
 
@@ -104,12 +83,11 @@ export default async function TeacherDashboardPage() {
               <p className="mt-3 font-mono text-2xl font-semibold tabular-nums text-foreground">
                 {stat.value}
               </p>
-              {stat.sub && (
-                <p className="mt-1 text-xs text-muted-foreground">{stat.sub}</p>
-              )}
             </div>
           );
         })}
+
+        <DashboardStorageCard initialUsedBytes={usedBytes} />
       </section>
 
       {/* Quick Actions for the 2 v2.0 Modules */}
