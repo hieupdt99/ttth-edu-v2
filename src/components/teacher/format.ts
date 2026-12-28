@@ -1,4 +1,4 @@
-import type { QuestionPartType } from "@/types/database";
+import type { AnswerVisibilityMode, QuestionPartType } from "@/types/database";
 
 export function formatBytes(bytes: number): string {
   if (bytes < 1024) return `${bytes} B`;
@@ -113,4 +113,32 @@ export function sanitizeFilename(name: string): string {
     .replace(/[^a-zA-Z0-9_-]+/g, "_")
     .replace(/^_+|_+$/g, "")
     .slice(0, 60);
+}
+
+export function formatProctoringBadge(
+  enableProctoring: boolean,
+  maxTabSwitches: number | null | undefined,
+): string | null {
+  if (!enableProctoring) return null;
+  if (typeof maxTabSwitches === "number" && maxTabSwitches > 0) {
+    return `Giám sát · Tự nộp sau ${maxTabSwitches} lần`;
+  }
+  return "Giám sát · Chỉ cảnh báo";
+}
+
+export function formatAnswerVisibilityBadge(
+  mode: AnswerVisibilityMode | string | null | undefined,
+  afterAttempts: number | null | undefined,
+): string {
+  if (mode === "after_submit") {
+    return "Đáp án: Ngay sau nộp";
+  }
+  if (mode === "after_n_attempts") {
+    const n =
+      typeof afterAttempts === "number" && afterAttempts >= 1
+        ? afterAttempts
+        : 1;
+    return `Đáp án: Sau ${n} lượt`;
+  }
+  return "Đáp án: Sau đóng đề";
 }

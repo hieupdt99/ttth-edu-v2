@@ -14,6 +14,7 @@ import {
   Eye,
   FileText,
   Loader2,
+  PenSquare,
   RefreshCw,
   Search,
   ShieldAlert,
@@ -22,8 +23,10 @@ import {
 import type { ExamStatsPayload } from "./types";
 import {
   compareVietnameseName,
+  formatAnswerVisibilityBadge,
   formatDateTimeVi,
   formatDurationVi,
+  formatProctoringBadge,
   formatTimeDateVi,
   formatTimeOnlyVi,
   sanitizeFilename,
@@ -38,6 +41,12 @@ type SortKey = "student_name" | "score_desc" | "score_asc" | "newest";
 
 interface ExamDetailClientProps {
   examId: string;
+}
+
+function formatFixed(value: number | null | undefined, digits = 2): string {
+  return typeof value === "number" && Number.isFinite(value)
+    ? value.toFixed(digits)
+    : "—";
 }
 
 export function ExamDetailClient({ examId }: ExamDetailClientProps) {
@@ -77,11 +86,33 @@ export function ExamDetailClient({ examId }: ExamDetailClientProps) {
         const res = await fetch(`/api/teacher/exams/${examId}/stats`, {
           cache: "no-store",
         });
-        const json = (await res.json()) as ExamStatsPayload & { error?: string };
-        if (!res.ok) {
-          throw new Error(json.error || "Không thể tải thống kê đề thi.");
+        const rawText = await res.text();
+        let json: (ExamStatsPayload & { error?: string }) | null = null;
+        try {
+          json = JSON.parse(rawText) as ExamStatsPayload & { error?: string };
+        } catch {
+          json = null;
         }
-        setData(json);
+        if (!res.ok) {
+          throw new Error(
+            json?.error ||
+              `Không thể tải thống kê đề thi (HTTP ${res.status}).`,
+          );
+        }
+        if (!json || !json.exam || !json.summary) {
+          throw new Error("Dữ liệu thống kê đề thi trả về không hợp lệ.");
+        }
+        setData({
+          ...json,
+          buckets: Array.isArray(json.buckets) ? json.buckets : [],
+          topWeakTopics: Array.isArray(json.topWeakTopics)
+            ? json.topWeakTopics
+            : [],
+          activeSessions: Array.isArray(json.activeSessions)
+            ? json.activeSessions
+            : [],
+          submissions: Array.isArray(json.submissions) ? json.submissions : [],
+        });
       } catch (err) {
         setError(
           err instanceof Error ? err.message : "Lỗi tải dữ liệu đề thi.",
@@ -159,9 +190,9 @@ export function ExamDetailClient({ examId }: ExamDetailClientProps) {
   }, [autoRefresh, loadActiveSessions]);
 
   const classOptions = useMemo(() => {
-    if (!data) return [];
+    const subs = Array.isArray(data?.submissions) ? data.submissions : [];
     const map = new Map<string, number>();
-    for (const sub of data.submissions) {
+    for (const sub of subs) {
       const name = sub.class_name || "Chưa phân lớp";
       map.set(name, (map.get(name) ?? 0) + 1);
     }
@@ -169,18 +200,18 @@ export function ExamDetailClient({ examId }: ExamDetailClientProps) {
   }, [data]);
 
   const filteredSubmissions = useMemo(() => {
-    if (!data) return [];
+    const subs = Array.isArray(data?.submissions) ? data.submissions : [];
     const q = search.trim().toLowerCase();
 
-    const list = data.submissions.filter((sub) => {
+    const list = subs.filter((sub) => {
       if (onlyPendingEssay && sub.status !== "pending_essay") return false;
       if (classFilter !== "all" && (sub.class_name || "Chưa phân lớp") !== classFilter) {
         return false;
       }
       if (q) {
-        const hitName = sub.student_name.toLowerCase().includes(q);
-        const hitClass = (sub.class_name || "").toLowerCase().includes(q);
-        const hitUser = (sub.username || "").toLowerCase().includes(q);
+        const hitName = (sub.student_name ?? "").toLowerCase().includes(q);
+        const hitClass = (sub.class_name ?? "").toLowerCase().includes(q);
+        const hitUser = (sub.username ?? "").toLowerCase().includes(q);
         if (!hitName && !hitClass && !hitUser) return false;
       }
       return true;
@@ -188,15 +219,18 @@ export function ExamDetailClient({ examId }: ExamDetailClientProps) {
 
     const sorted = [...list];
     sorted.sort((a, b) => {
-      if (sortBy === "score_desc") return b.score10 - a.score10;
-      if (sortBy === "score_asc") return a.score10 - b.score10;
+      if (sortBy === "score_desc") return (b.score10 ?? 0) - (a.score10 ?? 0);
+      if (sortBy === "score_asc") return (a.score10 ?? 0) - (b.score10 ?? 0);
       if (sortBy === "newest") {
         return (
           new Date(b.submitted_at).getTime() -
           new Date(a.submitted_at).getTime()
         );
       }
-      return compareVietnameseName(a.student_name, b.student_name);
+      return compareVietnameseName(
+        a.student_name ?? "Học sinh",
+        b.student_name ?? "Học sinh",
+      );
     });
     return sorted;
   }, [data, onlyPendingEssay, classFilter, search, sortBy]);
@@ -312,15 +346,45 @@ export function ExamDetailClient({ examId }: ExamDetailClientProps) {
           <ArrowLeft className="h-4 w-4" aria-hidden="true" />
           <span>Quay lại danh sách đề</span>
         </Link>
-        <div className="rounded-lg border border-destructive/30 bg-destructive-soft px-4 py-3 text-sm text-destructive">
-          {error || "Không thể tải thống kê đề thi."}
+        <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-destructive/30 bg-destructive-soft px-4 py-3 text-sm text-destructive">
+          <span>{error || "Không thể tải thống kê đề thi."}</span>
+          <button
+            type="button"
+            onClick={() => void loadStats(false)}
+            className="inline-flex items-center gap-1.5 rounded-lg border border-destructive/40 bg-card px-3 py-1.5 text-xs font-semibold text-destructive hover:bg-destructive/10"
+          >
+            <RefreshCw className="h-3.5 w-3.5" aria-hidden="true" />
+            <span>Thử lại</span>
+          </button>
         </div>
       </div>
     );
   }
 
-  const { exam, summary, buckets, topWeakTopics, activeSessions } = data;
-  const qc = exam.question_counts;
+  const { exam, summary } = data;
+  const buckets = Array.isArray(data.buckets) ? data.buckets : [];
+  const topWeakTopics = Array.isArray(data.topWeakTopics)
+    ? data.topWeakTopics
+    : [];
+  const activeSessions = Array.isArray(data.activeSessions)
+    ? data.activeSessions
+    : [];
+  const qc = exam.question_counts ?? {
+    total: 0,
+    mcq: 0,
+    true_false: 0,
+    short_answer: 0,
+    essay: 0,
+    totalPoints: 10,
+  };
+  const proctoringBadge = formatProctoringBadge(
+    exam.enable_proctoring,
+    exam.max_tab_switches,
+  );
+  const visibilityBadge = formatAnswerVisibilityBadge(
+    exam.answer_visibility_mode,
+    exam.answer_visibility_after_attempts,
+  );
   const statusLabel =
     exam.status === "published"
       ? "Đang mở"
@@ -379,17 +443,21 @@ export function ExamDetailClient({ examId }: ExamDetailClientProps) {
             </p>
 
             <div className="flex flex-wrap items-center gap-2 pt-0.5">
-              <span className="inline-flex rounded-md bg-secondary-soft px-2.5 py-1 text-xs font-medium text-secondary">
+              <span className="inline-flex rounded-md bg-muted px-2.5 py-1 text-xs font-medium text-foreground">
                 {exam.max_attempts
                   ? `Tối đa ${exam.max_attempts} lượt`
                   : "Không giới hạn lượt"}
               </span>
-              {exam.enable_proctoring && (
+              {proctoringBadge && (
                 <span className="inline-flex items-center gap-1 rounded-md bg-warning-soft px-2.5 py-1 text-xs font-medium text-warning">
                   <ShieldAlert className="h-3.5 w-3.5" aria-hidden="true" />
-                  <span>Giám sát chuyển tab</span>
+                  <span>{proctoringBadge}</span>
                 </span>
               )}
+              <span className="inline-flex items-center gap-1 rounded-md bg-secondary-soft px-2.5 py-1 text-xs font-medium text-secondary">
+                <Eye className="h-3.5 w-3.5" aria-hidden="true" />
+                <span>{visibilityBadge}</span>
+              </span>
             </div>
           </div>
 
@@ -462,7 +530,7 @@ export function ExamDetailClient({ examId }: ExamDetailClientProps) {
             </span>
           </div>
           <p className="mt-2.5 font-mono text-2xl font-bold tabular-nums text-secondary">
-            {summary.avgScore !== null ? summary.avgScore.toFixed(2) : "—"}
+            {formatFixed(summary.avgScore)}
           </p>
           <p className="mt-1 text-xs text-muted-foreground">
             Quy đổi theo thang 10
@@ -482,11 +550,11 @@ export function ExamDetailClient({ examId }: ExamDetailClientProps) {
             {summary.maxScore !== null && summary.minScore !== null ? (
               <>
                 <span className="text-success">
-                  {summary.maxScore.toFixed(2)}
+                  {formatFixed(summary.maxScore)}
                 </span>
                 <span className="mx-1 text-muted-foreground">/</span>
                 <span className="text-destructive">
-                  {summary.minScore.toFixed(2)}
+                  {formatFixed(summary.minScore)}
                 </span>
               </>
             ) : (
@@ -508,7 +576,7 @@ export function ExamDetailClient({ examId }: ExamDetailClientProps) {
             </span>
           </div>
           <p className="mt-2.5 font-mono text-2xl font-bold tabular-nums text-primary">
-            {summary.medianScore !== null ? summary.medianScore.toFixed(2) : "—"}
+            {formatFixed(summary.medianScore)}
           </p>
           <p className="mt-1 text-xs text-muted-foreground">
             Mốc phân vị 50% bài nộp
@@ -527,7 +595,7 @@ export function ExamDetailClient({ examId }: ExamDetailClientProps) {
           <div className="mt-2.5 flex items-baseline gap-1.5">
             <p className="font-mono text-2xl font-bold tabular-nums text-success">
               {summary.totalSubmissions > 0
-                ? `${summary.passRatePct.toFixed(1)}%`
+                ? `${formatFixed(summary.passRatePct, 1)}%`
                 : "—"}
             </p>
             <span className="text-xs text-muted-foreground">(≥ 5,0đ)</span>
@@ -535,7 +603,7 @@ export function ExamDetailClient({ examId }: ExamDetailClientProps) {
           <p className="mt-1 font-mono text-[11px] tabular-nums text-muted-foreground">
             Từ 8,0đ trở lên:{" "}
             <strong className="text-foreground">
-              {summary.goodRatePct.toFixed(1)}%
+              {formatFixed(summary.goodRatePct, 1)}%
             </strong>{" "}
             ({summary.goodCount} bài)
           </p>
@@ -811,11 +879,11 @@ export function ExamDetailClient({ examId }: ExamDetailClientProps) {
                     <td className="px-4 py-3 text-center">
                       <div className="flex flex-col items-center gap-0.5">
                         <span className="inline-flex rounded-md border border-secondary/30 bg-secondary-soft px-2.5 py-0.5 font-mono text-xs font-bold tabular-nums text-secondary">
-                          {sub.score10.toFixed(2)} / 10
+                          {formatFixed(sub.score10)} / 10
                         </span>
                         <span className="font-mono text-[11px] tabular-nums text-foreground">
-                          TN: {sub.auto_score.toFixed(2)} • TL:{" "}
-                          {sub.essay_score.toFixed(2)}
+                          TN: {formatFixed(sub.auto_score)} • TL:{" "}
+                          {formatFixed(sub.essay_score)}
                         </span>
                         <span className="font-mono text-[11px] tabular-nums text-muted-foreground">
                           {formatDurationVi(sub.duration_seconds)} •{" "}
@@ -825,14 +893,27 @@ export function ExamDetailClient({ examId }: ExamDetailClientProps) {
                     </td>
                     <td className="px-4 py-3">
                       <div className="flex items-center justify-end gap-1.5">
-                        <button
-                          type="button"
-                          onClick={() => setGradingSubmissionId(sub.id)}
+                        <Link
+                          href={`/teacher/submissions/${sub.id}?from=exam`}
                           className="inline-flex items-center gap-1 rounded-lg bg-primary px-3 py-1.5 text-xs font-medium text-on-primary transition-colors hover:bg-primary-hover"
                         >
                           <Eye className="h-3.5 w-3.5" aria-hidden="true" />
                           <span>Xem bài</span>
-                        </button>
+                        </Link>
+                        {qc.essay > 0 && (
+                          <button
+                            type="button"
+                            onClick={() => setGradingSubmissionId(sub.id)}
+                            className={`inline-flex items-center gap-1 rounded-lg border px-2.5 py-1.5 text-xs font-medium transition-colors ${
+                              sub.status === "pending_essay"
+                                ? "border-warning/50 bg-warning-soft text-warning hover:opacity-90"
+                                : "border-border bg-card text-foreground hover:bg-muted"
+                            }`}
+                          >
+                            <PenSquare className="h-3.5 w-3.5" aria-hidden="true" />
+                            <span>Chấm TL</span>
+                          </button>
+                        )}
                         <button
                           type="button"
                           onClick={() =>

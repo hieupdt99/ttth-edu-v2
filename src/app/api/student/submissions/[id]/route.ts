@@ -36,7 +36,7 @@ export async function GET(
   const { data: submission, error: subError } = await admin
     .from("exam_submissions")
     .select(
-      "id, exam_id, student_id, attempt_number, status, answers, auto_score, essay_score, total_score, essay_grades, tab_switch_count, total_away_seconds, focus_logs, essay_images_cleaned, started_at, submitted_at, graded_at",
+      "id, exam_id, student_id, attempt_number, status, answers, auto_score, essay_score, total_score, essay_grades, tab_switch_count, total_away_seconds, auto_submit_reason, focus_logs, essay_images_cleaned, started_at, submitted_at, graded_at",
     )
     .eq("id", submissionId)
     .maybeSingle();
@@ -65,7 +65,7 @@ export async function GET(
     admin
       .from("mock_exams")
       .select(
-        "id, title, grade, duration_minutes, status, close_at, max_attempts, scoring_config, enable_proctoring",
+        "id, title, grade, duration_minutes, status, close_at, max_attempts, answer_visibility_mode, answer_visibility_after_attempts, scoring_config, enable_proctoring",
       )
       .eq("id", submission.exam_id)
       .maybeSingle(),
@@ -99,16 +99,34 @@ export async function GET(
 
   const nowMs = Date.now();
   const isClosedByTime = exam.close_at
-    ? nowMs > new Date(exam.close_at).getTime()
+    ? nowMs >= new Date(exam.close_at).getTime()
     : false;
   const isExamClosed = exam.status === "closed" || isClosedByTime;
-  const usedAttempts = usedAttemptsCount ?? 0;
-  const hasExhaustedAttempts =
-    exam.max_attempts !== null && usedAttempts >= exam.max_attempts;
-  const answersRevealed = isExamClosed || hasExhaustedAttempts;
-  const answersHiddenReason = answersRevealed
-    ? null
-    : "Đáp án chi tiết và lời giải sẽ được mở sau khi bạn dùng hết số lượt làm bài hoặc sau khi đề thi đóng.";
+  const submittedCount = usedAttemptsCount ?? 0;
+  const visibilityMode = exam.answer_visibility_mode ?? "after_close";
+
+  let answersRevealed = false;
+  let answersHiddenReason: string | null = null;
+
+  if (visibilityMode === "after_submit") {
+    answersRevealed = true;
+  } else if (visibilityMode === "after_n_attempts") {
+    const requiredAttempts = Math.max(
+      1,
+      exam.answer_visibility_after_attempts ?? 1,
+    );
+    answersRevealed = isExamClosed || submittedCount >= requiredAttempts;
+    if (!answersRevealed) {
+      answersHiddenReason = `Đáp án và lời giải sẽ được mở sau khi bạn hoàn thành đủ ${requiredAttempts} lượt làm bài (hiện tại: ${submittedCount}/${requiredAttempts} lượt) hoặc sau khi đề thi đóng.`;
+    }
+  } else {
+    // Default: 'after_close'
+    answersRevealed = isExamClosed;
+    if (!answersRevealed) {
+      answersHiddenReason =
+        "Đáp án chi tiết và lời giải sẽ được mở sau khi đề thi đóng hoặc hết thời gian làm bài.";
+    }
+  }
 
   // Tạo Signed URL cho ảnh tự luận nếu chưa dọn dẹp
   const imageRows = rawImages ?? [];
@@ -294,6 +312,7 @@ export async function GET(
       total_score: Number(submission.total_score),
       tab_switch_count: submission.tab_switch_count,
       total_away_seconds: submission.total_away_seconds,
+      auto_submit_reason: submission.auto_submit_reason ?? null,
       essay_images_cleaned: submission.essay_images_cleaned,
       started_at: submission.started_at,
       submitted_at: submission.submitted_at,

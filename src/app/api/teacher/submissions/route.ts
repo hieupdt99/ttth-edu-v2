@@ -26,10 +26,15 @@ export async function GET(request: Request) {
     query = query.eq("status", status);
   }
 
-  const [{ data, error }, { data: imgRows }] = await Promise.all([
-    query,
-    admin.from("essay_images").select("submission_id"),
-  ]);
+  const [{ data, error }, { data: imgRows }, { data: essayQRows }] =
+    await Promise.all([
+      query,
+      admin.from("essay_images").select("submission_id"),
+      admin
+        .from("exam_questions")
+        .select("exam_id")
+        .eq("part_type", "essay"),
+    ]);
 
   if (error) {
     return NextResponse.json(
@@ -37,6 +42,8 @@ export async function GET(request: Request) {
       { status: 500 },
     );
   }
+
+  const examHasEssaySet = new Set((essayQRows ?? []).map((r) => r.exam_id));
 
   const imgCountMap = new Map<string, number>();
   for (const r of imgRows ?? []) {
@@ -83,6 +90,7 @@ export async function GET(request: Request) {
         class_name: cObj?.name ?? "Chưa phân lớp",
         attempt_number: s.attempt_number,
         status: s.status as "pending_essay" | "graded",
+        has_essay: examHasEssaySet.has(s.exam_id),
         auto_score: Number(s.auto_score ?? 0),
         essay_score: Number(s.essay_score ?? 0),
         total_score: Number(s.total_score ?? 0),

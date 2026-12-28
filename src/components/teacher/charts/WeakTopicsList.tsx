@@ -10,10 +10,11 @@ interface WeakTopicsListProps {
 }
 
 export function WeakTopicsList({
-  topics,
+  topics: rawTopics,
   showQuestionNumbers = false,
   emptyText = "Chưa ghi nhận câu làm sai đã gắn mã kiến thức KNTT.",
 }: WeakTopicsListProps) {
+  const topics = Array.isArray(rawTopics) ? rawTopics : [];
   if (topics.length === 0) {
     return (
       <div className="flex flex-col items-center justify-center rounded-lg border border-dashed border-border bg-background px-4 py-10 text-center">
@@ -28,7 +29,14 @@ export function WeakTopicsList({
 
   return (
     <div className="space-y-3">
-      {topics.map((topic) => (
+      {topics.map((topic) => {
+        const wrongRate = Number.isFinite(topic.wrongRatePct)
+          ? topic.wrongRatePct
+          : 0;
+        const qNums = Array.isArray(topic.questionNumbers)
+          ? topic.questionNumbers
+          : [];
+        return (
         <div
           key={topic.topicCode}
           className="rounded-xl border border-border bg-background/70 p-3.5 transition-colors hover:border-secondary/40"
@@ -45,9 +53,9 @@ export function WeakTopicsList({
                 <p className="text-xs text-muted-foreground">
                   {topic.chapterTitle}
                 </p>
-                {showQuestionNumbers && topic.questionNumbers.length > 0 && (
+                {showQuestionNumbers && qNums.length > 0 && (
                   <p className="pt-0.5 font-mono text-xs font-medium text-secondary">
-                    Câu {topic.questionNumbers.join(", ")}
+                    Câu {qNums.join(", ")}
                   </p>
                 )}
               </div>
@@ -55,7 +63,7 @@ export function WeakTopicsList({
 
             <div className="shrink-0 text-right">
               <span className="inline-flex rounded-md bg-warning-soft px-2 py-0.5 font-mono text-xs font-bold tabular-nums text-warning">
-                {topic.wrongRatePct.toFixed(1)}%
+                {wrongRate.toFixed(1)}%
               </span>
               <p className="mt-1 font-mono text-[11px] tabular-nums text-muted-foreground">
                 {topic.wrongCount}/{topic.totalAttempts} lượt sai
@@ -67,12 +75,13 @@ export function WeakTopicsList({
             <div
               className="h-full rounded-full bg-warning transition-all"
               style={{
-                width: `${Math.max(4, Math.min(100, topic.wrongRatePct))}%`,
+                width: `${Math.max(4, Math.min(100, wrongRate))}%`,
               }}
             />
           </div>
         </div>
-      ))}
+        );
+      })}
     </div>
   );
 }

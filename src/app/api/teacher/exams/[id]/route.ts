@@ -4,6 +4,7 @@ import { createAdminClient } from "@/lib/supabase/admin";
 import { parseId6, validateId6 } from "@/lib/curriculum/kntt";
 import { normalizeSolutionSteps } from "@/lib/latex/steps";
 import type {
+  AnswerVisibilityMode,
   DifficultyLevel,
   ExamStatus,
   Json,
@@ -23,6 +24,11 @@ const VALID_PARTS = new Set<QuestionPartType>([
 ]);
 const VALID_DIFFS = new Set<DifficultyLevel>(["B", "H", "V"]);
 const VALID_STATUSES = new Set<ExamStatus>(["draft", "published", "closed"]);
+const VALID_ANSWER_VISIBILITY = new Set<AnswerVisibilityMode>([
+  "after_close",
+  "after_submit",
+  "after_n_attempts",
+]);
 
 interface QuestionPatchItem {
   id?: string;
@@ -136,6 +142,9 @@ export async function PATCH(request: Request, context: RouteContext) {
     open_at?: unknown;
     close_at?: unknown;
     enable_proctoring?: unknown;
+    max_tab_switches?: unknown;
+    answer_visibility_mode?: unknown;
+    answer_visibility_after_attempts?: unknown;
     scoring_config?: ScoringConfig;
     questions?: QuestionPatchItem[];
   };
@@ -259,6 +268,89 @@ export async function PATCH(request: Request, context: RouteContext) {
 
   if (body.enable_proctoring !== undefined) {
     examPatch.enable_proctoring = Boolean(body.enable_proctoring);
+  }
+
+  if (body.max_tab_switches !== undefined) {
+    if (
+      body.max_tab_switches === null ||
+      body.max_tab_switches === "" ||
+      Number(body.max_tab_switches) === 0
+    ) {
+      examPatch.max_tab_switches = null;
+    } else {
+      const mts = Number(body.max_tab_switches);
+      if (!Number.isInteger(mts) || mts < 0) {
+        return NextResponse.json(
+          {
+            error:
+              "Số lần rời tab tối đa phải là số nguyên dương (hoặc để trống / 0 = chỉ cảnh báo).",
+          },
+          { status: 400 },
+        );
+      }
+      examPatch.max_tab_switches = mts;
+    }
+  }
+
+  let nextVisibilityMode = existingExam.answer_visibility_mode as AnswerVisibilityMode;
+  if (body.answer_visibility_mode !== undefined) {
+    if (
+      !VALID_ANSWER_VISIBILITY.has(
+        body.answer_visibility_mode as AnswerVisibilityMode,
+      )
+    ) {
+      return NextResponse.json(
+        { error: "Chế độ quyền xem đáp án không hợp lệ." },
+        { status: 400 },
+      );
+    }
+    nextVisibilityMode = body.answer_visibility_mode as AnswerVisibilityMode;
+    examPatch.answer_visibility_mode = nextVisibilityMode;
+  }
+
+  let nextAfterAttempts = existingExam.answer_visibility_after_attempts;
+  if (body.answer_visibility_after_attempts !== undefined) {
+    if (
+      body.answer_visibility_after_attempts === null ||
+      body.answer_visibility_after_attempts === ""
+    ) {
+      nextAfterAttempts = null;
+    } else {
+      const parsedN = Number(body.answer_visibility_after_attempts);
+      if (!Number.isInteger(parsedN) || parsedN < 1) {
+        return NextResponse.json(
+          {
+            error:
+              "Số lượt hoàn thành tối thiểu phải là số nguyên dương (≥ 1).",
+          },
+          { status: 400 },
+        );
+      }
+      nextAfterAttempts = parsedN;
+    }
+    examPatch.answer_visibility_after_attempts = nextAfterAttempts;
+  }
+
+  if (nextVisibilityMode === "after_n_attempts") {
+    if (
+      nextAfterAttempts === null ||
+      !Number.isInteger(nextAfterAttempts) ||
+      nextAfterAttempts < 1
+    ) {
+      return NextResponse.json(
+        {
+          error:
+            "Vui lòng nhập số lượt làm bài tối thiểu (>= 1) khi chọn mở đáp án sau n lượt.",
+        },
+        { status: 400 },
+      );
+    }
+    examPatch.answer_visibility_after_attempts = nextAfterAttempts;
+  } else if (
+    body.answer_visibility_mode !== undefined ||
+    body.answer_visibility_after_attempts !== undefined
+  ) {
+    examPatch.answer_visibility_after_attempts = null;
   }
 
   if (body.scoring_config !== undefined) {

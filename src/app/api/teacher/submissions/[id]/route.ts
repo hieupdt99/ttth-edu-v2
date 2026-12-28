@@ -1,5 +1,10 @@
 import { NextResponse } from "next/server";
 import { isUuid, requireTeacher } from "../../_auth";
+import {
+  computeDurationSeconds,
+  computeExamMaxPoints,
+  normalizeToTen,
+} from "../../_analytics";
 import { createAdminClient } from "@/lib/supabase/admin";
 
 type RouteContext = { params: Promise<{ id: string }> };
@@ -20,7 +25,7 @@ export async function GET(_request: Request, context: RouteContext) {
   const { data: submission, error: subError } = await admin
     .from("exam_submissions")
     .select(
-      "id, exam_id, student_id, attempt_number, status, answers, auto_score, essay_score, total_score, essay_grades, tab_switch_count, total_away_seconds, focus_logs, essay_images_cleaned, started_at, submitted_at, graded_at, profiles(id, full_name, username, classes(id, name, grade)), mock_exams(id, title, grade, duration_minutes, enable_proctoring)",
+      "id, exam_id, student_id, attempt_number, status, answers, auto_score, essay_score, total_score, essay_grades, tab_switch_count, total_away_seconds, auto_submit_reason, focus_logs, essay_images_cleaned, started_at, submitted_at, graded_at, profiles(id, full_name, username, classes(id, name, grade)), mock_exams(id, title, grade, duration_minutes, enable_proctoring, max_tab_switches, scoring_config)",
     )
     .eq("id", id)
     .maybeSingle();
@@ -121,8 +126,22 @@ export async function GET(_request: Request, context: RouteContext) {
           grade: number;
           duration_minutes: number;
           enable_proctoring: boolean;
+          max_tab_switches?: number | null;
+          scoring_config?: unknown;
         })
       : null;
+
+  const qList = questions ?? [];
+  const examMaxPoints = computeExamMaxPoints(
+    qList.map((q) => ({ max_points: Number(q.max_points ?? 0) })),
+    eObj?.scoring_config,
+  );
+  const totalScoreNum = Number(submission.total_score ?? 0);
+  const score10 = normalizeToTen(totalScoreNum, examMaxPoints);
+  const durationSeconds = computeDurationSeconds(
+    submission.started_at,
+    submission.submitted_at,
+  );
 
   return NextResponse.json({
     submission: {
@@ -134,10 +153,11 @@ export async function GET(_request: Request, context: RouteContext) {
       answers: submission.answers,
       auto_score: Number(submission.auto_score ?? 0),
       essay_score: Number(submission.essay_score ?? 0),
-      total_score: Number(submission.total_score ?? 0),
+      total_score: totalScoreNum,
       essay_grades: submission.essay_grades,
       tab_switch_count: submission.tab_switch_count ?? 0,
       total_away_seconds: submission.total_away_seconds ?? 0,
+      auto_submit_reason: submission.auto_submit_reason ?? null,
       focus_logs: submission.focus_logs,
       essay_images_cleaned: submission.essay_images_cleaned,
       started_at: submission.started_at,
@@ -149,14 +169,28 @@ export async function GET(_request: Request, context: RouteContext) {
         username: pObj?.username ?? "",
         class_name: cObj?.name ?? "Chưa phân lớp",
       },
-      exam: eObj,
+      exam: eObj
+        ? {
+            id: eObj.id,
+            title: eObj.title,
+            grade: eObj.grade,
+            duration_minutes: eObj.duration_minutes,
+            enable_proctoring: eObj.enable_proctoring,
+            max_tab_switches: eObj.max_tab_switches ?? null,
+          }
+        : null,
     },
-    questions: questions ?? [],
+    questions: qList,
     essayImages: signedImages,
     nextPendingSubmissionId,
     pendingRemainingCount,
     prevSubmissionId,
     nextSubmissionId,
+    examMaxPoints,
+    score10,
+    durationSeconds,
+    submissionIndex: currentIdx >= 0 ? currentIdx + 1 : 0,
+    totalExamSubmissions: orderedSubs.length,
   });
 }
 

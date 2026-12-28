@@ -33,6 +33,7 @@ import { compressImageToBlob } from "@/lib/image-compress";
 import { runWithConcurrency } from "@/lib/async-pool";
 import { validateId6 } from "@/lib/curriculum/kntt";
 import type {
+  AnswerVisibilityMode,
   DifficultyLevel,
   ExamStatus,
   GradeLevel,
@@ -49,6 +50,7 @@ import {
   toDatetimeLocalValue,
 } from "./format";
 import { ExamQuestionCard } from "./ExamQuestionCard";
+import { ExamPolicyFields } from "./ExamPolicyFields";
 
 interface ExamEditorProps {
   examId: string;
@@ -180,6 +182,11 @@ export function ExamEditor({ examId }: ExamEditorProps) {
   const [openAt, setOpenAt] = useState("");
   const [closeAt, setCloseAt] = useState("");
   const [enableProctoring, setEnableProctoring] = useState(false);
+  const [maxTabSwitches, setMaxTabSwitches] = useState("");
+  const [answerVisibilityMode, setAnswerVisibilityMode] =
+    useState<AnswerVisibilityMode>("after_close");
+  const [answerVisibilityAfterAttempts, setAnswerVisibilityAfterAttempts] =
+    useState("2");
 
   const [questions, setQuestions] = useState<QuestionEditable[]>([]);
 
@@ -200,6 +207,9 @@ export function ExamEditor({ examId }: ExamEditorProps) {
           open_at: string | null;
           close_at: string | null;
           enable_proctoring: boolean;
+          max_tab_switches?: number | null;
+          answer_visibility_mode?: AnswerVisibilityMode;
+          answer_visibility_after_attempts?: number | null;
           updated_at?: string;
           created_at?: string;
         };
@@ -225,6 +235,23 @@ export function ExamEditor({ examId }: ExamEditorProps) {
       setOpenAt(toDatetimeLocalValue(data.exam.open_at));
       setCloseAt(toDatetimeLocalValue(data.exam.close_at));
       setEnableProctoring(data.exam.enable_proctoring);
+      setMaxTabSwitches(
+        data.exam.max_tab_switches && data.exam.max_tab_switches > 0
+          ? String(data.exam.max_tab_switches)
+          : "",
+      );
+      setAnswerVisibilityMode(
+        data.exam.answer_visibility_mode === "after_submit" ||
+          data.exam.answer_visibility_mode === "after_n_attempts"
+          ? data.exam.answer_visibility_mode
+          : "after_close",
+      );
+      setAnswerVisibilityAfterAttempts(
+        data.exam.answer_visibility_after_attempts &&
+          data.exam.answer_visibility_after_attempts >= 1
+          ? String(data.exam.answer_visibility_after_attempts)
+          : "2",
+      );
       setLastSavedAt(data.exam.updated_at ?? data.exam.created_at ?? null);
       setQuestions((data.questions ?? []).map(mapRawQuestion));
       setIsDirty(false);
@@ -340,6 +367,27 @@ export function ExamEditor({ examId }: ExamEditorProps) {
   }, [questions, activeFilter, questionMeta]);
 
   async function handleSave(targetStatus?: ExamStatus) {
+    if (answerVisibilityMode === "after_n_attempts") {
+      const parsedN = Number(answerVisibilityAfterAttempts);
+      if (!Number.isInteger(parsedN) || parsedN < 1) {
+        const msg =
+          "Vui lòng nhập số lượt làm bài tối thiểu (số nguyên ≥ 1) cho chế độ mở đáp án sau n lượt.";
+        setError(msg);
+        toast.error(msg);
+        return;
+      }
+    }
+    if (enableProctoring && maxTabSwitches.trim()) {
+      const parsedTab = Number(maxTabSwitches);
+      if (!Number.isInteger(parsedTab) || parsedTab < 0) {
+        const msg =
+          "Số lần rời tab tối đa phải là số nguyên dương (hoặc để trống = chỉ cảnh báo).";
+        setError(msg);
+        toast.error(msg);
+        return;
+      }
+    }
+
     setSaving(true);
     setError(null);
     setNotice(null);
@@ -357,6 +405,15 @@ export function ExamEditor({ examId }: ExamEditorProps) {
           open_at: fromDatetimeLocalValue(openAt),
           close_at: fromDatetimeLocalValue(closeAt),
           enable_proctoring: enableProctoring,
+          max_tab_switches:
+            enableProctoring && maxTabSwitches.trim()
+              ? Number(maxTabSwitches)
+              : null,
+          answer_visibility_mode: answerVisibilityMode,
+          answer_visibility_after_attempts:
+            answerVisibilityMode === "after_n_attempts"
+              ? Number(answerVisibilityAfterAttempts)
+              : null,
           questions: questions.map((q, idx) => ({
             id: q.id,
             order_index: idx,
@@ -1024,130 +1081,142 @@ export function ExamEditor({ examId }: ExamEditorProps) {
 
         {/* Collapsible Exam Metadata Panel */}
         {showSettings && (
-          <div className="mt-4 grid grid-cols-1 gap-3 border-t border-border pt-4 md:grid-cols-2 lg:grid-cols-6">
-            <div className="md:col-span-2 lg:col-span-3">
-              <label className="mb-1 block text-xs font-medium text-muted-foreground">
-                Tiêu đề đề thi
-              </label>
-              <input
-                type="text"
-                value={title}
-                onChange={(e) => {
-                  setTitle(e.target.value);
-                  setIsDirty(true);
-                }}
-                className="w-full rounded-lg border border-border bg-background px-3 py-2 text-sm text-foreground"
-              />
-            </div>
-
-            <div>
-              <label className="mb-1 block text-xs font-medium text-muted-foreground">
-                Khối lớp
-              </label>
-              <select
-                value={grade}
-                onChange={(e) => {
-                  setGrade(Number(e.target.value) as GradeLevel);
-                  setIsDirty(true);
-                }}
-                className="w-full rounded-lg border border-border bg-background px-3 py-2 text-sm text-foreground"
-              >
-                <option value={10}>Khối 10</option>
-                <option value={11}>Khối 11</option>
-                <option value={12}>Khối 12</option>
-              </select>
-            </div>
-
-            <div>
-              <label className="mb-1 block text-xs font-medium text-muted-foreground">
-                Thời gian (phút)
-              </label>
-              <input
-                type="number"
-                min={1}
-                max={360}
-                value={durationMinutes}
-                onChange={(e) => {
-                  setDurationMinutes(e.target.value);
-                  setIsDirty(true);
-                }}
-                className="w-full rounded-lg border border-border bg-background px-3 py-2 font-mono text-sm tabular-nums text-foreground"
-              />
-            </div>
-
-            <div>
-              <label className="mb-1 block text-xs font-medium text-muted-foreground">
-                Số lượt tối đa
-              </label>
-              <input
-                type="number"
-                min={1}
-                placeholder="∞"
-                value={maxAttempts}
-                onChange={(e) => {
-                  setMaxAttempts(e.target.value);
-                  setIsDirty(true);
-                }}
-                className="w-full rounded-lg border border-border bg-background px-3 py-2 font-mono text-sm tabular-nums text-foreground"
-              />
-            </div>
-
-            <div className="lg:col-span-2">
-              <label className="mb-1 block text-xs font-medium text-muted-foreground">
-                Mở đề lúc
-              </label>
-              <input
-                type="datetime-local"
-                value={openAt}
-                onChange={(e) => {
-                  setOpenAt(e.target.value);
-                  setIsDirty(true);
-                }}
-                className="w-full rounded-lg border border-border bg-background px-3 py-2 text-sm text-foreground"
-              />
-            </div>
-
-            <div className="lg:col-span-2">
-              <label className="mb-1 block text-xs font-medium text-muted-foreground">
-                Đóng đề lúc
-              </label>
-              <input
-                type="datetime-local"
-                value={closeAt}
-                onChange={(e) => {
-                  setCloseAt(e.target.value);
-                  setIsDirty(true);
-                }}
-                className="w-full rounded-lg border border-border bg-background px-3 py-2 text-sm text-foreground"
-              />
-            </div>
-
-            <div className="flex items-end justify-between gap-2 pb-1 lg:col-span-2">
-              <label className="inline-flex cursor-pointer items-center gap-2 text-sm text-foreground">
+          <div className="mt-4 space-y-4 border-t border-border pt-4">
+            <div className="grid grid-cols-1 gap-3 md:grid-cols-2 lg:grid-cols-6">
+              <div className="md:col-span-2 lg:col-span-3">
+                <label className="mb-1 block text-xs font-medium text-muted-foreground">
+                  Tiêu đề đề thi
+                </label>
                 <input
-                  type="checkbox"
-                  checked={enableProctoring}
+                  type="text"
+                  value={title}
                   onChange={(e) => {
-                    setEnableProctoring(e.target.checked);
+                    setTitle(e.target.value);
                     setIsDirty(true);
                   }}
-                  className="h-4 w-4 rounded border-border accent-primary"
+                  className="w-full rounded-lg border border-border bg-background px-3 py-2 text-sm text-foreground"
                 />
-                <span>Giám sát rời màn hình</span>
-              </label>
+              </div>
+
+              <div>
+                <label className="mb-1 block text-xs font-medium text-muted-foreground">
+                  Khối lớp
+                </label>
+                <select
+                  value={grade}
+                  onChange={(e) => {
+                    setGrade(Number(e.target.value) as GradeLevel);
+                    setIsDirty(true);
+                  }}
+                  className="w-full rounded-lg border border-border bg-background px-3 py-2 text-sm text-foreground"
+                >
+                  <option value={10}>Khối 10</option>
+                  <option value={11}>Khối 11</option>
+                  <option value={12}>Khối 12</option>
+                </select>
+              </div>
+
+              <div>
+                <label className="mb-1 block text-xs font-medium text-muted-foreground">
+                  Thời gian (phút)
+                </label>
+                <input
+                  type="number"
+                  min={1}
+                  max={360}
+                  value={durationMinutes}
+                  onChange={(e) => {
+                    setDurationMinutes(e.target.value);
+                    setIsDirty(true);
+                  }}
+                  className="w-full rounded-lg border border-border bg-background px-3 py-2 font-mono text-sm tabular-nums text-foreground"
+                />
+              </div>
+
+              <div>
+                <label className="mb-1 block text-xs font-medium text-muted-foreground">
+                  Số lượt tối đa
+                </label>
+                <input
+                  type="number"
+                  min={1}
+                  placeholder="∞"
+                  value={maxAttempts}
+                  onChange={(e) => {
+                    setMaxAttempts(e.target.value);
+                    setIsDirty(true);
+                  }}
+                  className="w-full rounded-lg border border-border bg-background px-3 py-2 font-mono text-sm tabular-nums text-foreground"
+                />
+              </div>
+
+              <div className="lg:col-span-2">
+                <label className="mb-1 block text-xs font-medium text-muted-foreground">
+                  Mở đề lúc
+                </label>
+                <input
+                  type="datetime-local"
+                  value={openAt}
+                  onChange={(e) => {
+                    setOpenAt(e.target.value);
+                    setIsDirty(true);
+                  }}
+                  className="w-full rounded-lg border border-border bg-background px-3 py-2 text-sm text-foreground"
+                />
+              </div>
+
+              <div className="lg:col-span-2">
+                <label className="mb-1 block text-xs font-medium text-muted-foreground">
+                  Đóng đề lúc
+                </label>
+                <input
+                  type="datetime-local"
+                  value={closeAt}
+                  onChange={(e) => {
+                    setCloseAt(e.target.value);
+                    setIsDirty(true);
+                  }}
+                  className="w-full rounded-lg border border-border bg-background px-3 py-2 text-sm text-foreground"
+                />
+              </div>
 
               {status === "published" && (
-                <button
-                  type="button"
-                  disabled={saving}
-                  onClick={() => void handleSave("closed")}
-                  className="inline-flex items-center gap-1 rounded-lg border border-warning/40 bg-warning-soft px-2.5 py-1 text-xs font-semibold text-warning hover:opacity-90 disabled:opacity-60"
-                >
-                  <Lock className="h-3 w-3" aria-hidden="true" />
-                  <span>Đóng đề</span>
-                </button>
+                <div className="flex items-end pb-1 lg:col-span-2">
+                  <button
+                    type="button"
+                    disabled={saving}
+                    onClick={() => void handleSave("closed")}
+                    className="inline-flex items-center gap-1 rounded-lg border border-warning/40 bg-warning-soft px-3 py-2 text-xs font-semibold text-warning hover:opacity-90 disabled:opacity-60"
+                  >
+                    <Lock className="h-3.5 w-3.5" aria-hidden="true" />
+                    <span>Đóng đề ngay</span>
+                  </button>
+                </div>
               )}
             </div>
+
+            <ExamPolicyFields
+              enableProctoring={enableProctoring}
+              maxTabSwitches={maxTabSwitches}
+              answerVisibilityMode={answerVisibilityMode}
+              answerVisibilityAfterAttempts={answerVisibilityAfterAttempts}
+              onEnableProctoringChange={(next) => {
+                setEnableProctoring(next);
+                setIsDirty(true);
+              }}
+              onMaxTabSwitchesChange={(next) => {
+                setMaxTabSwitches(next);
+                setIsDirty(true);
+              }}
+              onAnswerVisibilityModeChange={(next) => {
+                setAnswerVisibilityMode(next);
+                setIsDirty(true);
+              }}
+              onAnswerVisibilityAfterAttemptsChange={(next) => {
+                setAnswerVisibilityAfterAttempts(next);
+                setIsDirty(true);
+              }}
+            />
           </div>
         )}
       </section>

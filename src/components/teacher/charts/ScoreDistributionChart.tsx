@@ -9,15 +9,17 @@ interface ScoreDistributionChartProps {
 }
 
 export function ScoreDistributionChart({
-  buckets,
+  buckets: rawBuckets,
   totalSubmissions,
 }: ScoreDistributionChartProps) {
+  const buckets = Array.isArray(rawBuckets) ? rawBuckets : [];
   const defaultIdx = (() => {
     let bestIdx = 0;
     let bestCount = -1;
     buckets.forEach((b, idx) => {
-      if (b.count > bestCount) {
-        bestCount = b.count;
+      const count = Number.isFinite(b?.count) ? b.count : 0;
+      if (count > bestCount) {
+        bestCount = count;
         bestIdx = idx;
       }
     });
@@ -30,7 +32,10 @@ export function ScoreDistributionChart({
       ? selectedIdx
       : defaultIdx;
   const activeBucket = buckets[activeIdx];
-  const maxCount = Math.max(1, ...buckets.map((b) => b.count));
+  const maxCount = Math.max(
+    1,
+    ...buckets.map((b) => (Number.isFinite(b?.count) ? b.count : 0)),
+  );
 
   if (buckets.length === 0) {
     return (
@@ -45,8 +50,10 @@ export function ScoreDistributionChart({
       <div className="flex h-60 items-end gap-2 border-b border-border px-1 pb-2 pt-8 sm:gap-3">
         {buckets.map((bucket, idx) => {
           const isActive = idx === activeIdx;
+          const safeCount = Number.isFinite(bucket.count) ? bucket.count : 0;
+          const safePct = Number.isFinite(bucket.pct) ? bucket.pct : 0;
           const heightPct =
-            bucket.count > 0 ? Math.max(6, (bucket.count / maxCount) * 100) : 0;
+            safeCount > 0 ? Math.max(6, (safeCount / maxCount) * 100) : 0;
           const barColor = bucket.isPass ? "bg-success" : "bg-warning";
 
           return (
@@ -59,7 +66,7 @@ export function ScoreDistributionChart({
               className={`group flex h-full flex-1 flex-col items-center justify-end gap-1.5 rounded-lg px-0.5 py-1 transition-colors ${
                 isActive ? "bg-muted/70" : "hover:bg-muted/40"
               }`}
-              aria-label={`Khoảng điểm ${bucket.label}: ${bucket.count} học sinh (${bucket.pct}%)`}
+              aria-label={`Khoảng điểm ${bucket.label}: ${safeCount} học sinh (${safePct}%)`}
             >
               <div className="flex flex-col items-center leading-tight">
                 <span
@@ -67,10 +74,10 @@ export function ScoreDistributionChart({
                     isActive ? "text-primary" : "text-foreground"
                   }`}
                 >
-                  {bucket.count} HS
+                  {safeCount} HS
                 </span>
                 <span className="font-mono text-[10px] tabular-nums text-muted-foreground">
-                  {bucket.pct.toFixed(1)}%
+                  {safePct.toFixed(1)}%
                 </span>
               </div>
 
@@ -83,7 +90,7 @@ export function ScoreDistributionChart({
                   }`}
                   style={{
                     height: `${heightPct}%`,
-                    minHeight: bucket.count > 0 ? "8px" : "2px",
+                    minHeight: safeCount > 0 ? "8px" : "2px",
                   }}
                 />
               </div>
@@ -113,10 +120,10 @@ export function ScoreDistributionChart({
               </strong>{" "}
               (thang 10):{" "}
               <strong className="font-mono tabular-nums text-primary">
-                {activeBucket.count} bài
+                {Number.isFinite(activeBucket.count) ? activeBucket.count : 0} bài
               </strong>{" "}
               <span className="font-mono tabular-nums text-muted-foreground">
-                ({activeBucket.pct.toFixed(1)}%)
+                ({(Number.isFinite(activeBucket.pct) ? activeBucket.pct : 0).toFixed(1)}%)
               </span>
             </>
           ) : (

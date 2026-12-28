@@ -367,22 +367,36 @@ export function SubmissionResultClient({
             </p>
           </div>
 
-          {exam.enable_proctoring && submission.tab_switch_count > 0 && (
-            <div className="inline-flex items-center gap-1.5 rounded-lg border border-warning/40 bg-warning-soft px-3 py-2 text-xs font-medium text-warning">
-              <ShieldAlert className="h-4 w-4 shrink-0" aria-hidden="true" />
-              <span>
-                Rời màn hình:{" "}
-                <strong className="font-mono tabular-nums">
-                  {submission.tab_switch_count}
-                </strong>{" "}
-                lần (
-                <strong className="font-mono tabular-nums">
-                  {submission.total_away_seconds}s
-                </strong>
-                )
-              </span>
-            </div>
-          )}
+          <div className="flex flex-wrap items-center gap-2">
+            {submission.auto_submit_reason === "tab_switch_limit" && (
+              <div className="inline-flex items-center gap-1.5 rounded-lg border border-destructive/40 bg-destructive-soft px-3 py-2 text-xs font-medium text-destructive">
+                <ShieldAlert className="h-4 w-4 shrink-0" aria-hidden="true" />
+                <span>Tự động nộp do rời màn hình vượt giới hạn</span>
+              </div>
+            )}
+            {submission.auto_submit_reason === "time_up" && (
+              <div className="inline-flex items-center gap-1.5 rounded-lg border border-warning/40 bg-warning-soft px-3 py-2 text-xs font-medium text-warning">
+                <Clock className="h-4 w-4 shrink-0" aria-hidden="true" />
+                <span>Tự động nộp khi hết giờ làm bài</span>
+              </div>
+            )}
+            {exam.enable_proctoring && submission.tab_switch_count > 0 && (
+              <div className="inline-flex items-center gap-1.5 rounded-lg border border-warning/40 bg-warning-soft px-3 py-2 text-xs font-medium text-warning">
+                <ShieldAlert className="h-4 w-4 shrink-0" aria-hidden="true" />
+                <span>
+                  Rời màn hình:{" "}
+                  <strong className="font-mono tabular-nums">
+                    {submission.tab_switch_count}
+                  </strong>{" "}
+                  lần (
+                  <strong className="font-mono tabular-nums">
+                    {submission.total_away_seconds}s
+                  </strong>
+                  )
+                </span>
+              </div>
+            )}
+          </div>
         </div>
 
         {/* Score grid */}

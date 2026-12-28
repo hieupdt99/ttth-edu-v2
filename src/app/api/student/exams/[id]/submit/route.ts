@@ -1,6 +1,6 @@
 import { NextResponse } from "next/server";
 import { createAdminClient } from "@/lib/supabase/admin";
-import type { FocusLogItem, Json } from "@/types/database";
+import type { AutoSubmitReason, FocusLogItem, Json } from "@/types/database";
 import { isValidUuid, requireStudent } from "../../../_auth";
 import {
   gradeMcq,
@@ -32,6 +32,7 @@ interface SubmitPayload {
   tabSwitchCount?: number;
   totalAwaySeconds?: number;
   focusLogs?: unknown[];
+  autoSubmitReason?: unknown;
 }
 
 function sanitizeFocusLogs(raw: unknown): FocusLogItem[] {
@@ -390,6 +391,12 @@ export async function POST(
       )
     : 0;
 
+  const autoSubmitReason: AutoSubmitReason | null =
+    body.autoSubmitReason === "time_up" ||
+    body.autoSubmitReason === "tab_switch_limit"
+      ? body.autoSubmitReason
+      : null;
+
   const status = hasEssay ? "pending_essay" : "graded";
   const gradedAt = hasEssay ? null : now.toISOString();
 
@@ -408,6 +415,7 @@ export async function POST(
       essay_grades: {},
       tab_switch_count: tabSwitchCount,
       total_away_seconds: totalAwaySeconds,
+      auto_submit_reason: autoSubmitReason,
       focus_logs: focusLogs as unknown as NonNullable<Json>,
       essay_images_cleaned: false,
       started_at: startedAtIso,

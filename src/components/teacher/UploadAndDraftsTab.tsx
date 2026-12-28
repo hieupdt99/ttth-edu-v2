@@ -16,10 +16,11 @@ import {
 } from "lucide-react";
 import { parseTexExam, type ParsedTexExam } from "@/lib/latex/parser";
 import { runWithConcurrency } from "@/lib/async-pool";
-import type { SolutionStep } from "@/types/database";
+import type { AnswerVisibilityMode, SolutionStep } from "@/types/database";
 import type { ExamSummary } from "./types";
 import { formatDateTimeVi, fromDatetimeLocalValue } from "./format";
 import { ConfirmDeleteModal } from "./ConfirmDeleteModal";
+import { ExamPolicyFields } from "./ExamPolicyFields";
 import { useToast } from "@/components/ui/ToastProvider";
 
 interface UploadAndDraftsTabProps {
@@ -50,6 +51,11 @@ export function UploadAndDraftsTab({
   const [openAt, setOpenAt] = useState("");
   const [closeAt, setCloseAt] = useState("");
   const [enableProctoring, setEnableProctoring] = useState(false);
+  const [maxTabSwitches, setMaxTabSwitches] = useState("");
+  const [answerVisibilityMode, setAnswerVisibilityMode] =
+    useState<AnswerVisibilityMode>("after_close");
+  const [answerVisibilityAfterAttempts, setAnswerVisibilityAfterAttempts] =
+    useState("2");
   const [autoClassifyAi, setAutoClassifyAi] = useState(true);
   const [autoSplitStepsAi, setAutoSplitStepsAi] = useState(false);
 
@@ -249,6 +255,15 @@ export function UploadAndDraftsTab({
           openAt: fromDatetimeLocalValue(openAt),
           closeAt: fromDatetimeLocalValue(closeAt),
           enableProctoring,
+          maxTabSwitches:
+            enableProctoring && maxTabSwitches.trim()
+              ? Number(maxTabSwitches)
+              : null,
+          answerVisibilityMode,
+          answerVisibilityAfterAttempts:
+            answerVisibilityMode === "after_n_attempts"
+              ? Number(answerVisibilityAfterAttempts)
+              : null,
           questions: working,
         }),
       });
@@ -482,7 +497,7 @@ export function UploadAndDraftsTab({
                 />
               </div>
 
-              <div>
+              <div className="md:col-span-2 lg:col-span-1">
                 <label className="mb-1 block text-xs font-medium text-foreground">
                   Số lượt tối đa (trống = không giới hạn)
                 </label>
@@ -495,19 +510,20 @@ export function UploadAndDraftsTab({
                   className="w-full rounded-lg border border-border bg-background px-3 py-2 font-mono text-sm tabular-nums text-foreground"
                 />
               </div>
-
-              <div className="flex items-end pb-1">
-                <label className="inline-flex cursor-pointer items-center gap-2 text-sm text-foreground">
-                  <input
-                    type="checkbox"
-                    checked={enableProctoring}
-                    onChange={(e) => setEnableProctoring(e.target.checked)}
-                    className="h-4 w-4 rounded border-border accent-primary"
-                  />
-                  <span>Giám sát rời màn hình</span>
-                </label>
-              </div>
             </div>
+
+            <ExamPolicyFields
+              enableProctoring={enableProctoring}
+              maxTabSwitches={maxTabSwitches}
+              answerVisibilityMode={answerVisibilityMode}
+              answerVisibilityAfterAttempts={answerVisibilityAfterAttempts}
+              onEnableProctoringChange={setEnableProctoring}
+              onMaxTabSwitchesChange={setMaxTabSwitches}
+              onAnswerVisibilityModeChange={setAnswerVisibilityMode}
+              onAnswerVisibilityAfterAttemptsChange={
+                setAnswerVisibilityAfterAttempts
+              }
+            />
 
             <div className="flex flex-wrap items-center gap-5 rounded-lg border border-border bg-background px-4 py-3">
               <label className="inline-flex cursor-pointer items-center gap-2 text-sm font-medium text-foreground">

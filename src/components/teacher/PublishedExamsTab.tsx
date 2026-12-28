@@ -7,6 +7,7 @@ import {
   CalendarClock,
   ClipboardCheck,
   Edit3,
+  Eye,
   FileCheck2,
   Loader2,
   Lock,
@@ -15,13 +16,17 @@ import {
   Trash2,
   X,
 } from "lucide-react";
+import type { AnswerVisibilityMode } from "@/types/database";
 import type { ExamSummary } from "./types";
 import {
+  formatAnswerVisibilityBadge,
   formatDateTimeVi,
+  formatProctoringBadge,
   fromDatetimeLocalValue,
   toDatetimeLocalValue,
 } from "./format";
 import { ConfirmDeleteModal } from "./ConfirmDeleteModal";
+import { ExamPolicyFields } from "./ExamPolicyFields";
 import { useToast } from "@/components/ui/ToastProvider";
 import { useModalBehavior } from "@/components/ui/useModalBehavior";
 
@@ -49,6 +54,11 @@ export function PublishedExamsTab({
   const [closeAt, setCloseAt] = useState("");
   const [maxAttempts, setMaxAttempts] = useState("");
   const [enableProctoring, setEnableProctoring] = useState(false);
+  const [maxTabSwitches, setMaxTabSwitches] = useState("");
+  const [answerVisibilityMode, setAnswerVisibilityMode] =
+    useState<AnswerVisibilityMode>("after_close");
+  const [answerVisibilityAfterAttempts, setAnswerVisibilityAfterAttempts] =
+    useState("2");
   const [durationMinutes, setDurationMinutes] = useState("90");
   const [savingSchedule, setSavingSchedule] = useState(false);
 
@@ -64,6 +74,23 @@ export function PublishedExamsTab({
     setCloseAt(toDatetimeLocalValue(exam.close_at));
     setMaxAttempts(exam.max_attempts ? String(exam.max_attempts) : "");
     setEnableProctoring(exam.enable_proctoring);
+    setMaxTabSwitches(
+      exam.max_tab_switches && exam.max_tab_switches > 0
+        ? String(exam.max_tab_switches)
+        : "",
+    );
+    setAnswerVisibilityMode(
+      exam.answer_visibility_mode === "after_submit" ||
+        exam.answer_visibility_mode === "after_n_attempts"
+        ? exam.answer_visibility_mode
+        : "after_close",
+    );
+    setAnswerVisibilityAfterAttempts(
+      exam.answer_visibility_after_attempts &&
+        exam.answer_visibility_after_attempts >= 1
+        ? String(exam.answer_visibility_after_attempts)
+        : "2",
+    );
     setDurationMinutes(String(exam.duration_minutes));
     setError(null);
   }
@@ -71,8 +98,25 @@ export function PublishedExamsTab({
   async function handleSaveSchedule(e: React.FormEvent) {
     e.preventDefault();
     if (!scheduleExam) return;
+    if (answerVisibilityMode === "after_n_attempts") {
+      const parsedN = Number(answerVisibilityAfterAttempts);
+      if (!Number.isInteger(parsedN) || parsedN < 1) {
+        setError(
+          "Vui lòng nhập số lượt làm bài tối thiểu (số nguyên ≥ 1) khi chọn mở đáp án sau n lượt.",
+        );
+        return;
+      }
+    }
     setSavingSchedule(true);
     setError(null);
+    const nextMaxTab =
+      enableProctoring && maxTabSwitches.trim()
+        ? Number(maxTabSwitches)
+        : null;
+    const nextAfterAttempts =
+      answerVisibilityMode === "after_n_attempts"
+        ? Number(answerVisibilityAfterAttempts)
+        : null;
     try {
       const res = await fetch(`/api/teacher/exams/${scheduleExam.id}`, {
         method: "PATCH",
@@ -82,6 +126,9 @@ export function PublishedExamsTab({
           close_at: fromDatetimeLocalValue(closeAt),
           max_attempts: maxAttempts.trim() ? Number(maxAttempts) : null,
           enable_proctoring: enableProctoring,
+          max_tab_switches: nextMaxTab,
+          answer_visibility_mode: answerVisibilityMode,
+          answer_visibility_after_attempts: nextAfterAttempts,
           duration_minutes: Number(durationMinutes) || 90,
         }),
       });
@@ -90,7 +137,7 @@ export function PublishedExamsTab({
         error?: string;
       };
       if (!res.ok) {
-        setError(data.error || "Không thể cập nhật lịch & lượt làm.");
+        setError(data.error || "Không thể cập nhật cấu hình đề.");
         return;
       }
       onExamUpdated(
@@ -100,11 +147,14 @@ export function PublishedExamsTab({
           close_at: fromDatetimeLocalValue(closeAt),
           max_attempts: maxAttempts.trim() ? Number(maxAttempts) : null,
           enable_proctoring: enableProctoring,
+          max_tab_switches: nextMaxTab,
+          answer_visibility_mode: answerVisibilityMode,
+          answer_visibility_after_attempts: nextAfterAttempts,
           duration_minutes: Number(durationMinutes) || 90,
         },
       );
       setScheduleExam(null);
-      toast.success("Đã lưu cấu hình lịch mở/đóng & lượt làm.");
+      toast.success("Đã lưu cấu hình đề thi.");
     } catch {
       setError("Lỗi mạng khi lưu cấu hình.");
       toast.error("Lỗi mạng khi lưu cấu hình.");
@@ -226,9 +276,23 @@ export function PublishedExamsTab({
                         title="Bật giám sát rời màn hình"
                       >
                         <ShieldAlert className="h-3 w-3" aria-hidden="true" />
-                        <span>Giám sát</span>
+                        <span>
+                          {formatProctoringBadge(
+                            exam.enable_proctoring,
+                            exam.max_tab_switches,
+                          )}
+                        </span>
                       </span>
                     )}
+                    <span className="inline-flex items-center gap-1 rounded-md bg-secondary-soft px-2 py-0.5 text-[11px] font-medium text-secondary">
+                      <Eye className="h-3 w-3" aria-hidden="true" />
+                      <span>
+                        {formatAnswerVisibilityBadge(
+                          exam.answer_visibility_mode,
+                          exam.answer_visibility_after_attempts,
+                        )}
+                      </span>
+                    </span>
                   </div>
 
                   <h3 className="line-clamp-2 text-base font-semibold leading-snug text-foreground">
@@ -363,11 +427,11 @@ export function PublishedExamsTab({
           <form
             onSubmit={handleSaveSchedule}
             onClick={(e) => e.stopPropagation()}
-            className="w-full max-w-md rounded-xl border border-border bg-card shadow-lg"
+            className="flex max-h-[90vh] w-full max-w-2xl flex-col overflow-hidden rounded-xl border border-border bg-card shadow-lg"
           >
             <div className="flex items-center justify-between border-b border-border px-5 py-4">
               <h2 className="text-base font-semibold text-foreground">
-                Lịch mở/đóng &amp; Lượt làm
+                Cấu hình đề thi &amp; Lịch mở/đóng
               </h2>
               <button
                 type="button"
@@ -378,11 +442,16 @@ export function PublishedExamsTab({
                 <X className="h-4 w-4" aria-hidden="true" />
               </button>
             </div>
-            <div className="space-y-4 p-5">
-              <p className="text-sm font-medium text-foreground">
+            <div className="flex-1 space-y-4 overflow-y-auto p-5">
+              <p className="text-sm font-semibold text-foreground">
                 {scheduleExam.title}
               </p>
-              <div className="grid grid-cols-2 gap-3">
+              {error && (
+                <div className="rounded-lg border border-destructive/30 bg-destructive-soft px-3.5 py-2 text-xs text-destructive">
+                  {error}
+                </div>
+              )}
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
                 <div>
                   <label className="mb-1 block text-xs font-medium text-foreground">
                     Thời gian làm (phút)
@@ -410,38 +479,42 @@ export function PublishedExamsTab({
                     className="w-full rounded-lg border border-border bg-background px-3 py-2 font-mono text-sm tabular-nums text-foreground"
                   />
                 </div>
+                <div>
+                  <label className="mb-1 block text-xs font-medium text-foreground">
+                    Mở đề lúc
+                  </label>
+                  <input
+                    type="datetime-local"
+                    value={openAt}
+                    onChange={(e) => setOpenAt(e.target.value)}
+                    className="w-full rounded-lg border border-border bg-background px-3 py-2 text-sm text-foreground"
+                  />
+                </div>
+                <div>
+                  <label className="mb-1 block text-xs font-medium text-foreground">
+                    Đóng đề lúc
+                  </label>
+                  <input
+                    type="datetime-local"
+                    value={closeAt}
+                    onChange={(e) => setCloseAt(e.target.value)}
+                    className="w-full rounded-lg border border-border bg-background px-3 py-2 text-sm text-foreground"
+                  />
+                </div>
               </div>
-              <div>
-                <label className="mb-1 block text-xs font-medium text-foreground">
-                  Mở đề lúc
-                </label>
-                <input
-                  type="datetime-local"
-                  value={openAt}
-                  onChange={(e) => setOpenAt(e.target.value)}
-                  className="w-full rounded-lg border border-border bg-background px-3 py-2 text-sm text-foreground"
-                />
-              </div>
-              <div>
-                <label className="mb-1 block text-xs font-medium text-foreground">
-                  Đóng đề lúc
-                </label>
-                <input
-                  type="datetime-local"
-                  value={closeAt}
-                  onChange={(e) => setCloseAt(e.target.value)}
-                  className="w-full rounded-lg border border-border bg-background px-3 py-2 text-sm text-foreground"
-                />
-              </div>
-              <label className="inline-flex cursor-pointer items-center gap-2 text-sm text-foreground">
-                <input
-                  type="checkbox"
-                  checked={enableProctoring}
-                  onChange={(e) => setEnableProctoring(e.target.checked)}
-                  className="h-4 w-4 rounded border-border accent-primary"
-                />
-                <span>Bật giám sát rời màn hình</span>
-              </label>
+
+              <ExamPolicyFields
+                enableProctoring={enableProctoring}
+                maxTabSwitches={maxTabSwitches}
+                answerVisibilityMode={answerVisibilityMode}
+                answerVisibilityAfterAttempts={answerVisibilityAfterAttempts}
+                onEnableProctoringChange={setEnableProctoring}
+                onMaxTabSwitchesChange={setMaxTabSwitches}
+                onAnswerVisibilityModeChange={setAnswerVisibilityMode}
+                onAnswerVisibilityAfterAttemptsChange={
+                  setAnswerVisibilityAfterAttempts
+                }
+              />
             </div>
             <div className="flex justify-end gap-2 border-t border-border px-5 py-3.5">
               <button

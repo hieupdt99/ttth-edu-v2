@@ -4,6 +4,7 @@ import { createAdminClient } from "@/lib/supabase/admin";
 import { parseId6, validateId6 } from "@/lib/curriculum/kntt";
 import { normalizeSolutionSteps } from "@/lib/latex/steps";
 import type {
+  AnswerVisibilityMode,
   DifficultyLevel,
   ExamStatus,
   Json,
@@ -21,6 +22,11 @@ const VALID_PARTS = new Set<QuestionPartType>([
 
 const VALID_DIFFS = new Set<DifficultyLevel>(["B", "H", "V"]);
 const VALID_STATUSES = new Set<ExamStatus>(["draft", "published", "closed"]);
+const VALID_ANSWER_VISIBILITY = new Set<AnswerVisibilityMode>([
+  "after_close",
+  "after_submit",
+  "after_n_attempts",
+]);
 
 interface QuestionInput {
   orderIndex?: number;
@@ -48,7 +54,7 @@ export async function GET(request: Request) {
   let query = admin
     .from("mock_exams")
     .select(
-      "id, title, source_filename, grade, duration_minutes, status, max_attempts, open_at, close_at, enable_proctoring, scoring_config, created_by, created_at, published_at",
+      "id, title, source_filename, grade, duration_minutes, status, max_attempts, open_at, close_at, enable_proctoring, max_tab_switches, answer_visibility_mode, answer_visibility_after_attempts, scoring_config, created_by, created_at, published_at",
     )
     .order("created_at", { ascending: false });
 
@@ -258,6 +264,9 @@ export async function POST(request: Request) {
     openAt?: unknown;
     closeAt?: unknown;
     enableProctoring?: unknown;
+    maxTabSwitches?: unknown;
+    answerVisibilityMode?: unknown;
+    answerVisibilityAfterAttempts?: unknown;
     scoringConfig?: ScoringConfig;
     questions?: QuestionInput[];
   };
@@ -334,6 +343,59 @@ export async function POST(request: Request) {
     );
   }
 
+  let maxTabSwitches: number | null = null;
+  if (
+    body.maxTabSwitches !== null &&
+    body.maxTabSwitches !== undefined &&
+    body.maxTabSwitches !== ""
+  ) {
+    const parsedMaxTab = Number(body.maxTabSwitches);
+    if (!Number.isInteger(parsedMaxTab) || parsedMaxTab < 0) {
+      return NextResponse.json(
+        {
+          error:
+            "Số lần rời tab tối đa phải là số nguyên dương (hoặc để trống / 0 = chỉ cảnh báo).",
+        },
+        { status: 400 },
+      );
+    }
+    maxTabSwitches = parsedMaxTab === 0 ? null : parsedMaxTab;
+  }
+
+  let answerVisibilityMode: AnswerVisibilityMode = "after_close";
+  if (
+    body.answerVisibilityMode !== undefined &&
+    body.answerVisibilityMode !== null &&
+    body.answerVisibilityMode !== ""
+  ) {
+    if (
+      !VALID_ANSWER_VISIBILITY.has(
+        body.answerVisibilityMode as AnswerVisibilityMode,
+      )
+    ) {
+      return NextResponse.json(
+        { error: "Chế độ quyền xem đáp án không hợp lệ." },
+        { status: 400 },
+      );
+    }
+    answerVisibilityMode = body.answerVisibilityMode as AnswerVisibilityMode;
+  }
+
+  let answerVisibilityAfterAttempts: number | null = null;
+  if (answerVisibilityMode === "after_n_attempts") {
+    const parsedN = Number(body.answerVisibilityAfterAttempts);
+    if (!Number.isInteger(parsedN) || parsedN < 1) {
+      return NextResponse.json(
+        {
+          error:
+            "Vui lòng nhập số lượt hoàn thành tối thiểu (số nguyên ≥ 1) khi chọn mở đáp án sau n lượt.",
+        },
+        { status: 400 },
+      );
+    }
+    answerVisibilityAfterAttempts = parsedN;
+  }
+
   const questionsInput = Array.isArray(body.questions) ? body.questions : [];
   const scoringConfig: ScoringConfig = body.scoringConfig ?? {
     mcq_points_per_question: 0.25,
@@ -362,6 +424,9 @@ export async function POST(request: Request) {
       open_at: openAt,
       close_at: closeAt,
       enable_proctoring: Boolean(body.enableProctoring),
+      max_tab_switches: maxTabSwitches,
+      answer_visibility_mode: answerVisibilityMode,
+      answer_visibility_after_attempts: answerVisibilityAfterAttempts,
       scoring_config: scoringConfig as unknown as NonNullable<Json>,
       created_by: auth.user.id,
       published_at: status === "published" ? new Date().toISOString() : null,

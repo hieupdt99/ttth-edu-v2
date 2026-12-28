@@ -1,10 +1,12 @@
 "use client";
 
 import { useCallback, useEffect, useState } from "react";
+import Link from "next/link";
 import {
   AlertTriangle,
   ClipboardCheck,
   Download,
+  Eye,
   Loader2,
   PenSquare,
   Trash2,
@@ -314,16 +316,31 @@ export function SubmissionsTab({
                       </div>
                     </td>
                     <td className="px-4 py-3 text-right">
-                      <button
-                        type="button"
-                        onClick={() => onOpenGrade(sub.id)}
-                        className="inline-flex items-center gap-1.5 rounded-lg bg-primary px-3 py-1.5 text-xs font-medium text-on-primary transition-colors hover:bg-primary-hover"
-                      >
-                        <PenSquare className="h-3.5 w-3.5" aria-hidden="true" />
-                        <span>
-                          {sub.status === "pending_essay" ? "Chấm tự luận" : "Xem / Sửa điểm"}
-                        </span>
-                      </button>
+                      <div className="flex items-center justify-end gap-1.5">
+                        <Link
+                          href={`/teacher/submissions/${sub.id}?from=submissions`}
+                          className="inline-flex items-center gap-1 rounded-lg bg-primary px-3 py-1.5 text-xs font-medium text-on-primary transition-colors hover:bg-primary-hover"
+                        >
+                          <Eye className="h-3.5 w-3.5" aria-hidden="true" />
+                          <span>Xem bài</span>
+                        </Link>
+                        {(sub.has_essay ||
+                          sub.status === "pending_essay" ||
+                          sub.essay_image_count > 0) && (
+                          <button
+                            type="button"
+                            onClick={() => onOpenGrade(sub.id)}
+                            className={`inline-flex items-center gap-1 rounded-lg border px-2.5 py-1.5 text-xs font-medium transition-colors ${
+                              sub.status === "pending_essay"
+                                ? "border-warning/50 bg-warning-soft text-warning hover:opacity-90"
+                                : "border-border bg-card text-foreground hover:bg-muted"
+                            }`}
+                          >
+                            <PenSquare className="h-3.5 w-3.5" aria-hidden="true" />
+                            <span>Chấm TL</span>
+                          </button>
+                        )}
+                      </div>
                     </td>
                   </tr>
                 ))}

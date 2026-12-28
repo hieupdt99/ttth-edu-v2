@@ -26,7 +26,7 @@ export async function GET(
   const { data: exam, error: examError } = await admin
     .from("mock_exams")
     .select(
-      "id, title, grade, duration_minutes, status, max_attempts, open_at, close_at, enable_proctoring, scoring_config, published_at",
+      "id, title, grade, duration_minutes, status, max_attempts, open_at, close_at, enable_proctoring, max_tab_switches, answer_visibility_mode, answer_visibility_after_attempts, scoring_config, published_at",
     )
     .eq("id", examId)
     .maybeSingle();

@@ -190,6 +190,7 @@ export type Database = {
           answers: NonNullable<Json>;
           attempt_number: number;
           auto_score: number;
+          auto_submit_reason: string | null;
           client_submission_key: string | null;
           essay_grades: NonNullable<Json>;
           essay_images_cleaned: boolean;
@@ -210,6 +211,7 @@ export type Database = {
           answers?: NonNullable<Json>;
           attempt_number?: number;
           auto_score?: number;
+          auto_submit_reason?: string | null;
           client_submission_key?: string | null;
           essay_grades?: NonNullable<Json>;
           essay_images_cleaned?: boolean;
@@ -230,6 +232,7 @@ export type Database = {
           answers?: NonNullable<Json>;
           attempt_number?: number;
           auto_score?: number;
+          auto_submit_reason?: string | null;
           client_submission_key?: string | null;
           essay_grades?: NonNullable<Json>;
           essay_images_cleaned?: boolean;
@@ -265,6 +268,8 @@ export type Database = {
       };
       mock_exams: {
         Row: {
+          answer_visibility_after_attempts: number | null;
+          answer_visibility_mode: string;
           close_at: string | null;
           created_at: string;
           created_by: string | null;
@@ -273,6 +278,7 @@ export type Database = {
           grade: number;
           id: string;
           max_attempts: number | null;
+          max_tab_switches: number | null;
           open_at: string | null;
           published_at: string | null;
           scoring_config: NonNullable<Json>;
@@ -282,6 +288,8 @@ export type Database = {
           updated_at: string;
         };
         Insert: {
+          answer_visibility_after_attempts?: number | null;
+          answer_visibility_mode?: string;
           close_at?: string | null;
           created_at?: string;
           created_by?: string | null;
@@ -290,6 +298,7 @@ export type Database = {
           grade: number;
           id?: string;
           max_attempts?: number | null;
+          max_tab_switches?: number | null;
           open_at?: string | null;
           published_at?: string | null;
           scoring_config?: NonNullable<Json>;
@@ -299,6 +308,8 @@ export type Database = {
           updated_at?: string;
         };
         Update: {
+          answer_visibility_after_attempts?: number | null;
+          answer_visibility_mode?: string;
           close_at?: string | null;
           created_at?: string;
           created_by?: string | null;
@@ -307,6 +318,7 @@ export type Database = {
           grade?: number;
           id?: string;
           max_attempts?: number | null;
+          max_tab_switches?: number | null;
           open_at?: string | null;
           published_at?: string | null;
           scoring_config?: NonNullable<Json>;
@@ -386,6 +398,11 @@ export type Database = {
 export type UserRole = "teacher" | "student";
 export type GradeLevel = 10 | 11 | 12;
 export type ExamStatus = "draft" | "published" | "closed";
+export type AnswerVisibilityMode =
+  | "after_close"
+  | "after_submit"
+  | "after_n_attempts";
+export type AutoSubmitReason = "time_up" | "tab_switch_limit";
 export type QuestionPartType = "mcq" | "true_false" | "short_answer" | "essay";
 export type DifficultyLevel = "B" | "H" | "V";
 export type SubmissionStatus = "pending_essay" | "graded";

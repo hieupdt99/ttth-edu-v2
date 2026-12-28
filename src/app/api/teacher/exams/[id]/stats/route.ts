@@ -26,20 +26,21 @@ type RouteContext = { params: Promise<{ id: string }> };
 const ACTIVE_SESSION_GRACE_MS = 120_000;
 
 export async function GET(request: Request, context: RouteContext) {
-  const auth = await requireTeacher();
-  if (!auth.ok) return auth.response;
+  try {
+    const auth = await requireTeacher();
+    if (!auth.ok) return auth.response;
 
-  const { id } = await context.params;
-  if (!isUuid(id)) {
-    return NextResponse.json(
-      { error: "Mã đề thi không hợp lệ." },
-      { status: 400 },
-    );
-  }
+    const { id } = await context.params;
+    if (!isUuid(id)) {
+      return NextResponse.json(
+        { error: "Mã đề thi không hợp lệ." },
+        { status: 400 },
+      );
+    }
 
-  const url = new URL(request.url);
-  const mode = url.searchParams.get("mode");
-  const admin = createAdminClient();
+    const url = new URL(request.url);
+    const mode = url.searchParams.get("mode");
+    const admin = createAdminClient();
 
   // Lightweight polling mode for the 30s "Đang làm bài" live monitor:
   // NEVER pulls exam_questions, answers, focus_logs, or essay_grades.
@@ -151,49 +152,78 @@ export async function GET(request: Request, context: RouteContext) {
     });
   }
 
-  const [
-    { data: exam, error: examError },
-    { data: questions },
-    { data: submissions },
-    { data: openSessions },
-  ] = await Promise.all([
-    admin
-      .from("mock_exams")
-      .select(
-        "id, title, grade, duration_minutes, status, enable_proctoring, max_attempts, open_at, close_at, scoring_config",
-      )
-      .eq("id", id)
-      .maybeSingle(),
-    admin
-      .from("exam_questions")
-      .select(
-        "id, order_index, part_type, max_points, topic_code, difficulty, id6_code, options, correct_answer",
-      )
-      .eq("exam_id", id)
-      .order("order_index", { ascending: true }),
-    admin
-      .from("exam_submissions")
-      .select(
-        "id, student_id, attempt_number, status, answers, auto_score, essay_score, total_score, essay_grades, tab_switch_count, total_away_seconds, started_at, submitted_at, graded_at, profiles(id, full_name, username, class_id, classes(id, name, grade))",
-      )
-      .eq("exam_id", id)
-      .order("submitted_at", { ascending: false }),
-    admin
-      .from("exam_attempt_sessions")
-      .select(
-        "id, exam_id, student_id, attempt_number, started_at, profiles(id, full_name, username, classes(id, name, grade))",
-      )
-      .eq("exam_id", id)
-      .is("submitted_at", null)
-      .order("started_at", { ascending: false }),
-  ]);
+    const [
+      { data: exam, error: examError },
+      { data: questions, error: qError },
+      { data: submissions, error: subsError },
+      { data: openSessionsRaw, error: sessionsError },
+    ] = await Promise.all([
+      admin
+        .from("mock_exams")
+        .select(
+          "id, title, grade, duration_minutes, status, enable_proctoring, max_tab_switches, answer_visibility_mode, answer_visibility_after_attempts, max_attempts, open_at, close_at, scoring_config",
+        )
+        .eq("id", id)
+        .maybeSingle(),
+      admin
+        .from("exam_questions")
+        .select(
+          "id, order_index, part_type, max_points, topic_code, difficulty, id6_code, options, correct_answer",
+        )
+        .eq("exam_id", id)
+        .order("order_index", { ascending: true }),
+      admin
+        .from("exam_submissions")
+        .select(
+          "id, student_id, attempt_number, status, answers, auto_score, essay_score, total_score, essay_grades, tab_switch_count, total_away_seconds, started_at, submitted_at, graded_at, profiles(id, full_name, username, class_id, classes(id, name, grade))",
+        )
+        .eq("exam_id", id)
+        .order("submitted_at", { ascending: false }),
+      admin
+        .from("exam_attempt_sessions")
+        .select(
+          "id, exam_id, student_id, attempt_number, started_at, profiles(id, full_name, username, classes(id, name, grade))",
+        )
+        .eq("exam_id", id)
+        .is("submitted_at", null)
+        .order("started_at", { ascending: false }),
+    ]);
 
-  if (examError || !exam) {
-    return NextResponse.json(
-      { error: "Không tìm thấy đề thi thử." },
-      { status: 404 },
-    );
-  }
+    if (examError) {
+      console.error("[stats] examError:", examError);
+      return NextResponse.json(
+        { error: "Lỗi cơ sở dữ liệu khi tải thông tin đề thi thử." },
+        { status: 500 },
+      );
+    }
+
+    if (!exam) {
+      return NextResponse.json(
+        { error: "Không tìm thấy đề thi thử." },
+        { status: 404 },
+      );
+    }
+
+    if (qError) {
+      console.error("[stats] qError:", qError);
+      return NextResponse.json(
+        { error: "Lỗi cơ sở dữ liệu khi tải danh sách câu hỏi." },
+        { status: 500 },
+      );
+    }
+
+    if (subsError) {
+      console.error("[stats] subsError:", subsError);
+      return NextResponse.json(
+        { error: "Lỗi cơ sở dữ liệu khi tải danh sách bài nộp." },
+        { status: 500 },
+      );
+    }
+
+    if (sessionsError) {
+      console.warn("[stats] sessionsError (fallback to empty):", sessionsError);
+    }
+    const openSessions = sessionsError ? [] : (openSessionsRaw ?? []);
 
   const qList = questions ?? [];
   const subList = submissions ?? [];
@@ -544,6 +574,10 @@ export async function GET(request: Request, context: RouteContext) {
       duration_minutes: exam.duration_minutes,
       status: exam.status,
       enable_proctoring: exam.enable_proctoring,
+      max_tab_switches: exam.max_tab_switches ?? null,
+      answer_visibility_mode: exam.answer_visibility_mode ?? "after_close",
+      answer_visibility_after_attempts:
+        exam.answer_visibility_after_attempts ?? null,
       max_attempts: exam.max_attempts,
       open_at: exam.open_at,
       close_at: exam.close_at,
@@ -554,14 +588,14 @@ export async function GET(request: Request, context: RouteContext) {
       uniqueStudents,
       gradedCount: gradedSubs.length,
       pendingCount,
-      avgScore,
-      minScore,
-      maxScore,
-      medianScore,
+      avgScore: Number.isFinite(avgScore) ? avgScore : null,
+      minScore: Number.isFinite(minScore) ? minScore : null,
+      maxScore: Number.isFinite(maxScore) ? maxScore : null,
+      medianScore: Number.isFinite(medianScore) ? medianScore : null,
       passCount,
-      passRatePct,
+      passRatePct: Number.isFinite(passRatePct) ? passRatePct : 0,
       goodCount,
-      goodRatePct,
+      goodRatePct: Number.isFinite(goodRatePct) ? goodRatePct : 0,
       proctoringWarningCount: proctoringWarnings.length,
     },
     buckets,
@@ -573,4 +607,11 @@ export async function GET(request: Request, context: RouteContext) {
     submissions: mappedSubs,
     serverNow: now.toISOString(),
   });
+  } catch (err) {
+    console.error("[stats] Unexpected error:", err);
+    return NextResponse.json(
+      { error: "Đã xảy ra lỗi khi tải thống kê đề thi. Vui lòng thử lại." },
+      { status: 500 },
+    );
+  }
 }

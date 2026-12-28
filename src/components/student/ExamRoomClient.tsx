@@ -121,6 +121,9 @@ export function ExamRoomClient({ examId }: ExamRoomClientProps) {
   const [submitting, setSubmitting] = useState(false);
   const [submitError, setSubmitError] = useState<string | null>(null);
   const [autoSubmitting, setAutoSubmitting] = useState(false);
+  const [autoSubmitReasonState, setAutoSubmitReasonState] = useState<
+    "time_up" | "tab_switch_limit" | null
+  >(null);
   const [waitingUploadsOnAutoSubmit, setWaitingUploadsOnAutoSubmit] =
     useState(false);
 
@@ -485,18 +488,28 @@ export function ExamRoomClient({ examId }: ExamRoomClientProps) {
     scheduleFilePickerReset(800);
   }, [scheduleFilePickerReset]);
 
+  const maxTabSwitches = useMemo(() => {
+    if (!examData?.exam.enable_proctoring) return null;
+    const raw = examData.exam.max_tab_switches;
+    return typeof raw === "number" && Number.isInteger(raw) && raw > 0
+      ? raw
+      : null;
+  }, [examData?.exam.enable_proctoring, examData?.exam.max_tab_switches]);
+
   // Submit handler
   const performSubmit = useCallback(
-    async (isAuto: boolean) => {
+    async (reason: "manual" | "time_up" | "tab_switch_limit") => {
       if (!examData || hasSubmittedRef.current) return;
+      const isAuto = reason !== "manual";
       hasSubmittedRef.current = true;
       setSubmitting(true);
       setSubmitError(null);
       if (isAuto) {
         setAutoSubmitting(true);
+        setAutoSubmitReasonState(reason);
       }
 
-      // If auto-submitting at 00:00 while essay images are still compressing/uploading,
+      // If auto-submitting while essay images are still compressing/uploading,
       // wait briefly inside the server grace window before sending the final payload.
       if (isAuto) {
         const waitStart = Date.now();
@@ -554,6 +567,7 @@ export function ExamRoomClient({ examId }: ExamRoomClientProps) {
             tabSwitchCount: tabSwitchCountRef.current,
             totalAwaySeconds: totalAwaySecondsRef.current,
             focusLogs: focusLogsRef.current,
+            ...(isAuto ? { autoSubmitReason: reason } : {}),
           }),
         });
 
@@ -566,6 +580,7 @@ export function ExamRoomClient({ examId }: ExamRoomClientProps) {
           hasSubmittedRef.current = false;
           setSubmitting(false);
           setAutoSubmitting(false);
+          setAutoSubmitReasonState(null);
           setSubmitError(data.error ?? "Nộp bài thất bại. Vui lòng thử lại.");
           return;
         }
@@ -584,6 +599,7 @@ export function ExamRoomClient({ examId }: ExamRoomClientProps) {
         hasSubmittedRef.current = false;
         setSubmitting(false);
         setAutoSubmitting(false);
+        setAutoSubmitReasonState(null);
         setSubmitError(
           "Lỗi mạng khi nộp bài. Đáp án đã được lưu nháp, vui lòng thử lại.",
         );
@@ -591,6 +607,26 @@ export function ExamRoomClient({ examId }: ExamRoomClientProps) {
     },
     [examData, examId, router],
   );
+
+  // If a restored draft already reached max_tab_switches, auto-submit immediately
+  useEffect(() => {
+    if (
+      !examData ||
+      !draftLoadedRef.current ||
+      maxTabSwitches === null ||
+      hasAutoSubmittedRef.current ||
+      hasSubmittedRef.current
+    ) {
+      return;
+    }
+    if (tabSwitchCountRef.current >= maxTabSwitches) {
+      hasAutoSubmittedRef.current = true;
+      setAwayNotice(
+        `Bạn đã rời màn hình ${tabSwitchCountRef.current} / ${maxTabSwitches} lần — đã chạm giới hạn cho phép. Hệ thống đang tự động nộp bài...`,
+      );
+      void performSubmit("tab_switch_limit");
+    }
+  }, [examData, maxTabSwitches, performSubmit]);
 
   // Countdown timer: min(startedAt + duration_minutes, close_at)
   useEffect(() => {
@@ -610,7 +646,7 @@ export function ExamRoomClient({ examId }: ExamRoomClientProps) {
 
       if (diffSec === 0 && !hasAutoSubmittedRef.current && !hasSubmittedRef.current) {
         hasAutoSubmittedRef.current = true;
-        void performSubmit(true);
+        void performSubmit("time_up");
       }
     };
 
@@ -655,12 +691,37 @@ export function ExamRoomClient({ examId }: ExamRoomClientProps) {
         awaySeconds,
       };
 
-      setTabSwitchCount((prev) => prev + 1);
-      setTotalAwaySeconds((prev) => prev + awaySeconds);
-      setFocusLogs((prev) => [...prev, logItem]);
-      setAwayNotice(
-        `Đã ghi nhận rời màn hình ${awaySeconds} giây. Vui lòng giữ nguyên cửa sổ làm bài.`,
-      );
+      // Update refs synchronously BEFORE calling performSubmit so the final leave is never dropped
+      const nextCount = tabSwitchCountRef.current + 1;
+      const nextAway = totalAwaySecondsRef.current + awaySeconds;
+      const nextLogs = [...focusLogsRef.current, logItem];
+      tabSwitchCountRef.current = nextCount;
+      totalAwaySecondsRef.current = nextAway;
+      focusLogsRef.current = nextLogs;
+
+      setTabSwitchCount(nextCount);
+      setTotalAwaySeconds(nextAway);
+      setFocusLogs(nextLogs);
+
+      if (maxTabSwitches !== null) {
+        if (nextCount >= maxTabSwitches) {
+          setAwayNotice(
+            `Bạn đã rời màn hình ${nextCount} / ${maxTabSwitches} lần — đã chạm giới hạn cho phép. Hệ thống đang tự động nộp bài...`,
+          );
+          if (!hasAutoSubmittedRef.current && !hasSubmittedRef.current) {
+            hasAutoSubmittedRef.current = true;
+            void performSubmit("tab_switch_limit");
+          }
+          return;
+        }
+        setAwayNotice(
+          `Bạn đã rời màn hình ${nextCount} / ${maxTabSwitches} lần (vừa rời ${awaySeconds} giây). Đạt ${maxTabSwitches} lần hệ thống sẽ tự động nộp bài.`,
+        );
+      } else {
+        setAwayNotice(
+          `Đã ghi nhận rời màn hình ${awaySeconds} giây. Vui lòng giữ nguyên cửa sổ làm bài.`,
+        );
+      }
     };
 
     const handleVisibilityChange = () => {
@@ -718,7 +779,12 @@ export function ExamRoomClient({ examId }: ExamRoomClientProps) {
       window.removeEventListener("touchstart", handleUserReturnInteraction);
       window.removeEventListener("keydown", handleUserReturnInteraction);
     };
-  }, [examData?.exam.enable_proctoring, scheduleFilePickerReset]);
+  }, [
+    examData?.exam.enable_proctoring,
+    maxTabSwitches,
+    performSubmit,
+    scheduleFilePickerReset,
+  ]);
 
   // Warn before accidental tab close while doing exam
   useEffect(() => {
@@ -973,9 +1039,11 @@ export function ExamRoomClient({ examId }: ExamRoomClientProps) {
                   }`}
                 >
                   <ShieldAlert className="h-3.5 w-3.5" aria-hidden="true" />
-                  {tabSwitchCount > 0
-                    ? `Rời màn hình: ${tabSwitchCount} lần (${totalAwaySeconds}s)`
-                    : "Đang giám sát"}
+                  {maxTabSwitches !== null
+                    ? `Rời màn hình: ${tabSwitchCount} / ${maxTabSwitches} lần`
+                    : tabSwitchCount > 0
+                      ? `Rời màn hình: ${tabSwitchCount} lần (${totalAwaySeconds}s)`
+                      : "Đang giám sát"}
                 </span>
               )}
             </div>
@@ -1696,7 +1764,7 @@ export function ExamRoomClient({ examId }: ExamRoomClientProps) {
               <button
                 type="button"
                 disabled={submitting || stats.isUploadingImages}
-                onClick={() => void performSubmit(false)}
+                onClick={() => void performSubmit("manual")}
                 className="inline-flex min-h-[40px] items-center gap-1.5 rounded-lg bg-primary px-4 py-2 text-sm font-semibold text-on-primary hover:bg-primary-hover disabled:opacity-60"
               >
                 {submitting && (
@@ -1716,11 +1784,17 @@ export function ExamRoomClient({ examId }: ExamRoomClientProps) {
           role="alert"
         >
           <Loader2 className="h-10 w-10 animate-spin" aria-hidden="true" />
-          <p className="text-lg font-bold">Đã hết giờ làm bài</p>
+          <p className="text-lg font-bold">
+            {autoSubmitReasonState === "tab_switch_limit"
+              ? "Đã vượt giới hạn rời màn hình"
+              : "Đã hết giờ làm bài"}
+          </p>
           <p className="text-sm text-white/85">
             {waitingUploadsOnAutoSubmit
               ? "Đang chờ ảnh tự luận tải lên hoàn tất trước khi thu bài..."
-              : "Hệ thống đang tự động thu bài và chấm điểm..."}
+              : autoSubmitReasonState === "tab_switch_limit"
+                ? `Bạn đã rời màn hình ${tabSwitchCount} / ${maxTabSwitches ?? tabSwitchCount} lần. Hệ thống đang tự động thu bài...`
+                : "Hệ thống đang tự động thu bài và chấm điểm..."}
           </p>
         </div>
       )}

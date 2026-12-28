@@ -11,6 +11,7 @@ import {
   Eye,
   FileText,
   Loader2,
+  PenSquare,
   Trash2,
 } from "lucide-react";
 import type {
@@ -396,14 +397,27 @@ export function StudentDetailClient({ studentId }: StudentDetailClientProps) {
                         </td>
                         <td className="px-4 py-3">
                           <div className="flex items-center justify-end gap-1.5">
-                            <button
-                              type="button"
-                              onClick={() => setGradingSubmissionId(sub.id)}
+                            <Link
+                              href={`/teacher/submissions/${sub.id}?from=student`}
                               className="inline-flex items-center gap-1 rounded-lg bg-primary px-3 py-1.5 text-xs font-medium text-on-primary transition-colors hover:bg-primary-hover"
                             >
                               <Eye className="h-3.5 w-3.5" aria-hidden="true" />
                               <span>Xem bài</span>
-                            </button>
+                            </Link>
+                            {sub.has_essay && (
+                              <button
+                                type="button"
+                                onClick={() => setGradingSubmissionId(sub.id)}
+                                className={`inline-flex items-center gap-1 rounded-lg border px-2.5 py-1.5 text-xs font-medium transition-colors ${
+                                  sub.status === "pending_essay"
+                                    ? "border-warning/50 bg-warning-soft text-warning hover:opacity-90"
+                                    : "border-border bg-card text-foreground hover:bg-muted"
+                                }`}
+                              >
+                                <PenSquare className="h-3.5 w-3.5" aria-hidden="true" />
+                                <span>Chấm TL</span>
+                              </button>
+                            )}
                             <button
                               type="button"
                               onClick={() => setDeleteTarget(sub)}

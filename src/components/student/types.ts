@@ -1,4 +1,6 @@
 import type {
+  AnswerVisibilityMode,
+  AutoSubmitReason,
   FocusLogItem,
   GradeLevel,
   McqOptions,
@@ -45,6 +47,9 @@ export interface StudentExamMeta {
   open_at: string | null;
   close_at: string | null;
   enable_proctoring: boolean;
+  max_tab_switches: number | null;
+  answer_visibility_mode?: AnswerVisibilityMode;
+  answer_visibility_after_attempts?: number | null;
   scoring_config: Record<string, unknown>;
   published_at: string | null;
 }
@@ -131,6 +136,7 @@ export interface SubmissionDetailResponse {
     total_score: number;
     tab_switch_count: number;
     total_away_seconds: number;
+    auto_submit_reason?: AutoSubmitReason | null;
     essay_images_cleaned: boolean;
     started_at: string;
     submitted_at: string;

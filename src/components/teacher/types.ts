@@ -1,4 +1,6 @@
 import type {
+  AnswerVisibilityMode,
+  AutoSubmitReason,
   DifficultyLevel,
   EssayGradeDraft,
   EssayGradeItem,
@@ -43,6 +45,9 @@ export interface ExamSummary {
   open_at: string | null;
   close_at: string | null;
   enable_proctoring: boolean;
+  max_tab_switches: number | null;
+  answer_visibility_mode: AnswerVisibilityMode;
+  answer_visibility_after_attempts: number | null;
   scoring_config: ScoringConfig;
   published_at: string | null;
   created_at: string;
@@ -94,6 +99,7 @@ export interface SubmissionListItem {
   class_name: string;
   attempt_number: number;
   status: SubmissionStatus;
+  has_essay: boolean;
   auto_score: number;
   essay_score: number;
   total_score: number;
@@ -131,6 +137,7 @@ export interface SubmissionDetailPayload {
     essay_grades: Record<string, EssayGradeItem>;
     tab_switch_count: number;
     total_away_seconds: number;
+    auto_submit_reason?: AutoSubmitReason | null;
     focus_logs: FocusLogItem[];
     essay_images_cleaned: boolean;
     started_at: string;
@@ -148,6 +155,7 @@ export interface SubmissionDetailPayload {
       grade: number;
       duration_minutes: number;
       enable_proctoring: boolean;
+      max_tab_switches?: number | null;
     } | null;
   };
   questions: Array<{
@@ -171,6 +179,11 @@ export interface SubmissionDetailPayload {
   pendingRemainingCount?: number;
   prevSubmissionId?: string | null;
   nextSubmissionId?: string | null;
+  examMaxPoints?: number;
+  score10?: number;
+  durationSeconds?: number;
+  submissionIndex?: number;
+  totalExamSubmissions?: number;
 }
 
 export interface WeakTopicItem {
@@ -273,6 +286,9 @@ export interface ExamStatsPayload {
     duration_minutes: number;
     status: ExamStatus;
     enable_proctoring: boolean;
+    max_tab_switches: number | null;
+    answer_visibility_mode: AnswerVisibilityMode;
+    answer_visibility_after_attempts: number | null;
     max_attempts: number | null;
     open_at: string | null;
     close_at: string | null;

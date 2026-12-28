@@ -44,6 +44,12 @@ export function TeacherShell({ fullName, username, children }: TeacherShellProps
 
   function isActive(href: string, exact: boolean) {
     if (exact) return pathname === href;
+    if (
+      href === "/teacher/exams" &&
+      pathname.startsWith("/teacher/submissions")
+    ) {
+      return true;
+    }
     return pathname === href || pathname.startsWith(`${href}/`);
   }
 
