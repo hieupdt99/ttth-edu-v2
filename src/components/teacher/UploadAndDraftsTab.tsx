@@ -1,13 +1,16 @@
 "use client";
 
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import {
   AlertCircle,
+  Ban,
   CheckCircle2,
+  Download,
   Edit3,
   FileText,
+  FileUp,
   Loader2,
   Send,
   Sparkles,
@@ -15,12 +18,23 @@ import {
   Upload,
 } from "lucide-react";
 import { parseTexExam, type ParsedTexExam } from "@/lib/latex/parser";
+import {
+  mergeExtractedPdfPages,
+  type ExtractedPdfPageResult,
+} from "@/lib/latex/pdf-merge";
+import {
+  loadPdfFromFile,
+  type LoadedPdfHandle,
+  type PdfThumbnailPage,
+  type RenderedPdfPage,
+} from "@/lib/pdf/client";
 import { runWithConcurrency } from "@/lib/async-pool";
 import type { AnswerVisibilityMode, SolutionStep } from "@/types/database";
 import type { ExamSummary } from "./types";
 import { formatDateTimeVi, fromDatetimeLocalValue } from "./format";
 import { ConfirmDeleteModal } from "./ConfirmDeleteModal";
 import { ExamPolicyFields } from "./ExamPolicyFields";
+import { usePdfSession } from "./PdfSessionContext";
 import { useToast } from "@/components/ui/ToastProvider";
 
 interface UploadAndDraftsTabProps {
@@ -28,6 +42,33 @@ interface UploadAndDraftsTabProps {
   onRefresh: () => Promise<void>;
   onExamUpdated: (examId: string, patch: Partial<ExamSummary>) => void;
   onExamDeleted: (examId: string) => void;
+}
+
+type UploadMode = "tex" | "pdf";
+
+const PDF_EXTRACT_CONCURRENCY = 2;
+
+function slugifyFilename(title: string): string {
+  const normalized = title
+    .normalize("NFD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .replace(/đ/g, "d")
+    .replace(/Đ/g, "D")
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, "-")
+    .replace(/^-+|-+$/g, "")
+    .slice(0, 64);
+  return normalized || "de-thi-pdf";
+}
+
+function revokePages(pages: RenderedPdfPage[]) {
+  for (const page of pages) {
+    try {
+      URL.revokeObjectURL(page.objectUrl);
+    } catch {
+      // Ignore revoke errors
+    }
+  }
 }
 
 export function UploadAndDraftsTab({
@@ -38,9 +79,18 @@ export function UploadAndDraftsTab({
 }: UploadAndDraftsTabProps) {
   const router = useRouter();
   const { toast } = useToast();
+  const { setPdfSession } = usePdfSession();
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const pdfInputRef = useRef<HTMLInputElement>(null);
+  const pdfHandleRef = useRef<LoadedPdfHandle | null>(null);
+  const abortControllerRef = useRef<AbortController | null>(null);
+  const pendingPdfPagesRef = useRef<RenderedPdfPage[]>([]);
+  const transferredToSessionRef = useRef(false);
+
+  const [uploadMode, setUploadMode] = useState<UploadMode>("tex");
   const [deleteTarget, setDeleteTarget] = useState<ExamSummary | null>(null);
 
+  // Common parsed exam & config states
   const [sourceFilename, setSourceFilename] = useState("");
   const [rawTexSource, setRawTexSource] = useState("");
   const [parsed, setParsed] = useState<ParsedTexExam | null>(null);
@@ -59,6 +109,23 @@ export function UploadAndDraftsTab({
   const [autoClassifyAi, setAutoClassifyAi] = useState(true);
   const [autoSplitStepsAi, setAutoSplitStepsAi] = useState(false);
 
+  // PDF extraction states
+  const [pdfFilename, setPdfFilename] = useState("");
+  const [pdfThumbnails, setPdfThumbnails] = useState<PdfThumbnailPage[]>([]);
+  const [selectedPages, setSelectedPages] = useState<Set<number>>(
+    () => new Set(),
+  );
+  const [loadingPdf, setLoadingPdf] = useState(false);
+  const [thumbnailProgress, setThumbnailProgress] = useState("");
+  const [hasAnswerKey, setHasAnswerKey] = useState(false);
+  const [extractingPdf, setExtractingPdf] = useState(false);
+  const [extractProgress, setExtractProgress] = useState<{
+    done: number;
+    total: number;
+    label: string;
+  } | null>(null);
+  const [pendingPdfPagesCount, setPendingPdfPagesCount] = useState(0);
+
   const [saving, setSaving] = useState(false);
   const [progressText, setProgressText] = useState("");
   const [progressRatio, setProgressRatio] = useState<number | null>(null);
@@ -66,18 +133,63 @@ export function UploadAndDraftsTab({
   const [notice, setNotice] = useState<string | null>(null);
   const [busyExamId, setBusyExamId] = useState<string | null>(null);
 
+  useEffect(() => {
+    return () => {
+      abortControllerRef.current?.abort();
+      const handle = pdfHandleRef.current;
+      pdfHandleRef.current = null;
+      if (handle) {
+        void handle.destroy();
+      }
+      if (!transferredToSessionRef.current && pendingPdfPagesRef.current.length > 0) {
+        revokePages(pendingPdfPagesRef.current);
+        pendingPdfPagesRef.current = [];
+      }
+    };
+  }, []);
+
+  function clearPendingPdfPages() {
+    if (pendingPdfPagesRef.current.length > 0) {
+      revokePages(pendingPdfPagesRef.current);
+      pendingPdfPagesRef.current = [];
+    }
+    setPendingPdfPagesCount(0);
+    transferredToSessionRef.current = false;
+  }
+
+  function resetPdfDocument() {
+    abortControllerRef.current?.abort();
+    abortControllerRef.current = null;
+    const handle = pdfHandleRef.current;
+    pdfHandleRef.current = null;
+    if (handle) {
+      void handle.destroy();
+    }
+    setPdfFilename("");
+    setPdfThumbnails([]);
+    setSelectedPages(new Set());
+    setExtractProgress(null);
+    setThumbnailProgress("");
+    setExtractingPdf(false);
+    clearPendingPdfPages();
+  }
+
   async function handleTexFile(e: React.ChangeEvent<HTMLInputElement>) {
     const file = e.target.files?.[0];
     if (!file) return;
     setError(null);
     setNotice(null);
+    clearPendingPdfPages();
     try {
       const raw = await file.text();
       const result = parseTexExam(raw);
       setSourceFilename(file.name);
       setRawTexSource(raw);
       setParsed(result);
-      const fallbackTitle = file.name.replace(/\.tex$/i, "").replace(/[_-]+/g, " ").trim();
+      const fallbackTitle = file.name
+        .replace(/\.tex$/i, "")
+        .replace(/[_-]+/g, " ")
+        .trim();
       setTitle(result.title?.trim() || fallbackTitle || "Đề thi thử mới");
     } catch {
       setError("Không thể phân tích file .tex. Vui lòng kiểm tra mã nguồn.");
@@ -86,10 +198,272 @@ export function UploadAndDraftsTab({
     }
   }
 
+  async function handlePdfFile(e: React.ChangeEvent<HTMLInputElement>) {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    setError(null);
+    setNotice(null);
+    setParsed(null);
+    setRawTexSource("");
+    setSourceFilename("");
+    resetPdfDocument();
+
+    setLoadingPdf(true);
+    setThumbnailProgress("Đang đọc cấu trúc file PDF...");
+    try {
+      const handle = await loadPdfFromFile(file);
+      pdfHandleRef.current = handle;
+      setPdfFilename(file.name);
+
+      if (handle.numPages <= 0) {
+        setError("File PDF không có trang nào.");
+        return;
+      }
+
+      const thumbs = await handle.renderThumbnails((done, total) => {
+        setThumbnailProgress(`Đang tạo ảnh xem trước (${done}/${total} trang)...`);
+      });
+
+      setPdfThumbnails(thumbs);
+      setSelectedPages(new Set(thumbs.map((t) => t.pageNumber)));
+      const fallbackTitle = file.name
+        .replace(/\.pdf$/i, "")
+        .replace(/[_-]+/g, " ")
+        .trim();
+      setTitle(fallbackTitle || "Đề thi thử PDF");
+    } catch (err) {
+      setError(
+        err instanceof Error
+          ? err.message
+          : "Không thể đọc file PDF. Vui lòng kiểm tra lại tệp.",
+      );
+      resetPdfDocument();
+    } finally {
+      setLoadingPdf(false);
+      setThumbnailProgress("");
+      if (pdfInputRef.current) pdfInputRef.current.value = "";
+    }
+  }
+
+  function togglePageSelection(pageNumber: number) {
+    setSelectedPages((prev) => {
+      const next = new Set(prev);
+      if (next.has(pageNumber)) next.delete(pageNumber);
+      else next.add(pageNumber);
+      return next;
+    });
+  }
+
+  async function handleExtractPdf() {
+    const handle = pdfHandleRef.current;
+    if (!handle) {
+      setError("Vui lòng chọn file .pdf trước khi trích xuất.");
+      return;
+    }
+
+    const orderedPages = Array.from(selectedPages).sort((a, b) => a - b);
+    if (orderedPages.length === 0) {
+      setError("Vui lòng chọn ít nhất 1 trang PDF để trích xuất.");
+      return;
+    }
+
+    abortControllerRef.current?.abort();
+    const controller = new AbortController();
+    abortControllerRef.current = controller;
+
+    setError(null);
+    setNotice(null);
+    setParsed(null);
+    setRawTexSource("");
+    clearPendingPdfPages();
+    setExtractingPdf(true);
+
+    const total = orderedPages.length;
+    let doneCount = 0;
+    let activePageLabel = orderedPages[0];
+    setExtractProgress({
+      done: 0,
+      total,
+      label: `Đang chuẩn bị trang ${activePageLabel} (0/${total})...`,
+    });
+
+    const renderedPages: RenderedPdfPage[] = [];
+    const extractedResults: ExtractedPdfPageResult[] = [];
+    let firstError: string | null = null;
+
+    try {
+      await runWithConcurrency(
+        orderedPages,
+        PDF_EXTRACT_CONCURRENCY,
+        async (pageNumber) => {
+          if (controller.signal.aborted) return;
+
+          activePageLabel = pageNumber;
+          setExtractProgress({
+            done: doneCount,
+            total,
+            label: `Đang trích xuất trang ${pageNumber}/${total}...`,
+          });
+
+          const rendered = await handle.renderPageHighRes(pageNumber);
+          if (controller.signal.aborted) {
+            URL.revokeObjectURL(rendered.objectUrl);
+            return;
+          }
+
+          renderedPages.push({
+            pageNumber: rendered.pageNumber,
+            width: rendered.width,
+            height: rendered.height,
+            blob: rendered.blob,
+            objectUrl: rendered.objectUrl,
+          });
+
+          const res = await fetch("/api/ai/extract-pdf", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            signal: controller.signal,
+            body: JSON.stringify({
+              pageNumber,
+              imageBase64: rendered.base64,
+              mimeType: rendered.mimeType,
+              hasAnswerKey,
+            }),
+          });
+
+          const data = (await res.json().catch(() => ({}))) as {
+            texContent?: string;
+            detectedTitle?: string | null;
+            startsWithContinuation?: boolean;
+            endsIncomplete?: boolean;
+            error?: string;
+          };
+
+          if (!res.ok) {
+            throw new Error(
+              data.error ||
+                `Không thể trích xuất trang ${pageNumber}. Vui lòng thử lại.`,
+            );
+          }
+
+          extractedResults.push({
+            pageNumber,
+            texContent: data.texContent ?? "",
+            detectedTitle: data.detectedTitle ?? null,
+            startsWithContinuation: Boolean(data.startsWithContinuation),
+            endsIncomplete: Boolean(data.endsIncomplete),
+          });
+
+          doneCount += 1;
+          setExtractProgress({
+            done: doneCount,
+            total,
+            label:
+              doneCount < total
+                ? `Đang trích xuất trang ${doneCount + 1}/${total}...`
+                : `Đã hoàn tất trích xuất ${total}/${total} trang`,
+          });
+        },
+      );
+
+      if (controller.signal.aborted) {
+        revokePages(renderedPages);
+        setNotice("Đã hủy quá trình trích xuất PDF.");
+        return;
+      }
+
+      const sortedRendered = renderedPages.sort(
+        (a, b) => a.pageNumber - b.pageNumber,
+      );
+      pendingPdfPagesRef.current = sortedRendered;
+      transferredToSessionRef.current = false;
+      setPendingPdfPagesCount(sortedRendered.length);
+
+      const { mergedTex, title: detectedTitle } =
+        mergeExtractedPdfPages(extractedResults);
+      const parsedExam = parseTexExam(mergedTex);
+
+      setSourceFilename(pdfFilename);
+      setRawTexSource(mergedTex);
+      setParsed(parsedExam);
+
+      const fallbackTitle = pdfFilename
+        .replace(/\.pdf$/i, "")
+        .replace(/[_-]+/g, " ")
+        .trim();
+      setTitle(
+        detectedTitle?.trim() ||
+          parsedExam.title?.trim() ||
+          fallbackTitle ||
+          "Đề thi thử từ PDF",
+      );
+
+      const missingImageTotal = parsedExam.questions.filter(
+        (q) => q.needsImage,
+      ).length;
+
+      if (parsedExam.questions.length === 0) {
+        setError(
+          "AI đã đọc xong nhưng chưa phát hiện khối câu hỏi \\begin{ex}...\\end{ex}. Bạn có thể tải file .tex về để kiểm tra hoặc thử chọn lại trang.",
+        );
+      } else {
+        const msg =
+          missingImageTotal > 0
+            ? `Đã trích xuất ${parsedExam.questions.length} câu hỏi từ ${total} trang PDF (${missingImageTotal} câu có gợi ý cắt hình vẽ trực tiếp trong trình duyệt đề).`
+            : `Đã trích xuất ${parsedExam.questions.length} câu hỏi từ ${total} trang PDF. Kiểm tra lại cấu hình rồi bấm lưu bản nháp.`;
+        setNotice(msg);
+        toast.success(
+          `Đã trích xuất ${parsedExam.questions.length} câu từ PDF!`,
+        );
+      }
+    } catch (err) {
+      revokePages(renderedPages);
+      if (
+        controller.signal.aborted ||
+        (err instanceof DOMException && err.name === "AbortError")
+      ) {
+        setNotice("Đã hủy quá trình trích xuất PDF.");
+        return;
+      }
+      firstError =
+        err instanceof Error
+          ? err.message
+          : "Lỗi kết nối khi trích xuất đề PDF.";
+      setError(firstError);
+    } finally {
+      if (abortControllerRef.current === controller) {
+        abortControllerRef.current = null;
+      }
+      setExtractingPdf(false);
+      setExtractProgress(null);
+    }
+  }
+
+  function handleCancelExtraction() {
+    abortControllerRef.current?.abort();
+  }
+
+  function handleDownloadCurrentTex() {
+    if (!rawTexSource.trim()) {
+      toast.error("Chưa có nội dung mã .tex để tải.");
+      return;
+    }
+    const blob = new Blob([rawTexSource], { type: "text/plain;charset=utf-8" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = `${slugifyFilename(title || sourceFilename)}.tex`;
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+    URL.revokeObjectURL(url);
+    toast.success("Đã tải file .tex về máy.");
+  }
+
   async function handleCreateDraft(e: React.FormEvent) {
     e.preventDefault();
     if (!parsed || parsed.questions.length === 0) {
-      setError("Vui lòng chọn file .tex có ít nhất 1 câu hỏi hợp lệ.");
+      setError("Vui lòng chọn file .tex hoặc trích xuất .pdf có ít nhất 1 câu hỏi hợp lệ.");
       return;
     }
     if (!title.trim()) {
@@ -284,6 +658,17 @@ export function UploadAndDraftsTab({
         }
       }
 
+      // Hand off rendered PDF page images strictly via RAM context (never localStorage)
+      if (pendingPdfPagesRef.current.length > 0) {
+        transferredToSessionRef.current = true;
+        setPdfSession(data.exam.id, {
+          filename: pdfFilename || sourceFilename || "exam.pdf",
+          pages: pendingPdfPagesRef.current,
+        });
+        pendingPdfPagesRef.current = [];
+        setPendingPdfPagesCount(0);
+      }
+
       setParsed(null);
       setSourceFilename("");
       setRawTexSource("");
@@ -354,6 +739,9 @@ export function UploadAndDraftsTab({
     }
   }
 
+  const allPagesSelected =
+    pdfThumbnails.length > 0 && selectedPages.size === pdfThumbnails.length;
+
   return (
     <div className="space-y-6">
       {/* Upload & Configure Form */}
@@ -361,24 +749,282 @@ export function UploadAndDraftsTab({
         onSubmit={handleCreateDraft}
         className="space-y-5 rounded-xl border border-border bg-card p-5"
       >
+        {/* Mode Switcher */}
         <div className="flex flex-wrap items-center justify-between gap-3">
-          <div>
-            <h2 className="text-base font-semibold text-foreground">
-              Tải lên đề thi .tex (ex_test)
-            </h2>
+          <div
+            role="tablist"
+            aria-label="Chọn nguồn đề thi"
+            className="inline-flex flex-wrap rounded-lg border border-border bg-muted p-1"
+          >
+            <button
+              type="button"
+              role="tab"
+              aria-selected={uploadMode === "tex"}
+              disabled={extractingPdf || saving}
+              onClick={() => {
+                setUploadMode("tex");
+                setError(null);
+                setNotice(null);
+              }}
+              className={`inline-flex items-center gap-2 rounded-md px-3.5 py-2 text-xs font-semibold transition-colors ${
+                uploadMode === "tex"
+                  ? "bg-card text-primary shadow-sm"
+                  : "text-muted-foreground hover:text-foreground"
+              }`}
+            >
+              <FileText className="h-4 w-4" aria-hidden="true" />
+              <span>Tải file .tex (ex_test)</span>
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={uploadMode === "pdf"}
+              disabled={extractingPdf || saving}
+              onClick={() => {
+                setUploadMode("pdf");
+                setError(null);
+                setNotice(null);
+              }}
+              className={`inline-flex items-center gap-2 rounded-md px-3.5 py-2 text-xs font-semibold transition-colors ${
+                uploadMode === "pdf"
+                  ? "bg-card text-primary shadow-sm"
+                  : "text-muted-foreground hover:text-foreground"
+              }`}
+            >
+              <FileUp className="h-4 w-4" aria-hidden="true" />
+              <span>Tải file .pdf (AI trích xuất sang .tex)</span>
+            </button>
           </div>
-          <label className="inline-flex cursor-pointer items-center gap-2 rounded-lg bg-secondary px-4 py-2 text-sm font-medium text-on-secondary transition-opacity hover:opacity-90">
-            <Upload className="h-4 w-4" aria-hidden="true" />
-            <span>{sourceFilename ? "Đổi file .tex" : "Chọn file .tex"}</span>
-            <input
-              ref={fileInputRef}
-              type="file"
-              accept=".tex,text/plain"
-              onChange={handleTexFile}
-              className="hidden"
-            />
-          </label>
+
+          {uploadMode === "tex" ? (
+            <label className="inline-flex cursor-pointer items-center gap-2 rounded-lg bg-secondary px-4 py-2 text-sm font-medium text-on-secondary transition-opacity hover:opacity-90">
+              <Upload className="h-4 w-4" aria-hidden="true" />
+              <span>{sourceFilename && !pdfFilename ? "Đổi file .tex" : "Chọn file .tex"}</span>
+              <input
+                ref={fileInputRef}
+                type="file"
+                accept=".tex,text/plain"
+                onChange={handleTexFile}
+                className="hidden"
+              />
+            </label>
+          ) : (
+            <label
+              className={`inline-flex items-center gap-2 rounded-lg bg-secondary px-4 py-2 text-sm font-medium text-on-secondary transition-opacity ${
+                extractingPdf || loadingPdf
+                  ? "cursor-not-allowed opacity-60"
+                  : "cursor-pointer hover:opacity-90"
+              }`}
+            >
+              <FileUp className="h-4 w-4" aria-hidden="true" />
+              <span>{pdfFilename ? "Đổi file .pdf" : "Chọn file .pdf"}</span>
+              <input
+                ref={pdfInputRef}
+                type="file"
+                accept="application/pdf,.pdf"
+                disabled={extractingPdf || loadingPdf}
+                onChange={handlePdfFile}
+                className="hidden"
+              />
+            </label>
+          )}
         </div>
+
+        {/* PDF Thumbnail Picker & Extract Controls */}
+        {uploadMode === "pdf" && (
+          <div className="space-y-4">
+            {loadingPdf && (
+              <div className="flex items-center gap-2.5 rounded-lg border border-secondary/30 bg-primary-soft px-4 py-3 text-sm text-primary">
+                <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />
+                <span>{thumbnailProgress || "Đang xử lý file PDF..."}</span>
+              </div>
+            )}
+
+            {!loadingPdf && pdfThumbnails.length === 0 && (
+              <div className="rounded-xl border border-dashed border-border bg-background p-6 text-center">
+                <FileUp
+                  className="mx-auto mb-2 h-7 w-7 text-secondary"
+                  aria-hidden="true"
+                />
+                <p className="text-sm font-medium text-foreground">
+                  Chọn file đề thi .pdf để xem trước từng trang và trích xuất sang
+                  mã .tex bằng AI
+                </p>
+                <p className="mt-1 text-xs text-muted-foreground">
+                  PDF được render trực tiếp trên trình duyệt (chống lỗi 413/504),
+                  có thể chọn bỏ trang bìa hoặc trang thừa trước khi trích xuất.
+                </p>
+              </div>
+            )}
+
+            {pdfThumbnails.length > 0 && (
+              <div className="space-y-4 rounded-xl border border-border bg-background p-4">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex flex-wrap items-center gap-2 text-xs">
+                    <FileText
+                      className="h-4 w-4 text-primary"
+                      aria-hidden="true"
+                    />
+                    <span className="font-semibold text-foreground">
+                      {pdfFilename}
+                    </span>
+                    <span className="rounded-full bg-secondary-soft px-2.5 py-0.5 font-mono font-semibold tabular-nums text-secondary">
+                      Đã chọn {selectedPages.size}/{pdfThumbnails.length} trang
+                    </span>
+                  </div>
+
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      disabled={extractingPdf}
+                      onClick={() =>
+                        setSelectedPages(
+                          new Set(pdfThumbnails.map((t) => t.pageNumber)),
+                        )
+                      }
+                      className="rounded-lg border border-border bg-card px-2.5 py-1 text-xs font-medium text-foreground hover:bg-muted disabled:opacity-50"
+                    >
+                      Chọn tất cả
+                    </button>
+                    <button
+                      type="button"
+                      disabled={extractingPdf || selectedPages.size === 0}
+                      onClick={() => setSelectedPages(new Set())}
+                      className="rounded-lg border border-border bg-card px-2.5 py-1 text-xs font-medium text-foreground hover:bg-muted disabled:opacity-50"
+                    >
+                      Bỏ chọn tất cả
+                    </button>
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5">
+                  {pdfThumbnails.map((thumb) => {
+                    const checked = selectedPages.has(thumb.pageNumber);
+                    return (
+                      <label
+                        key={thumb.pageNumber}
+                        className={`group relative flex cursor-pointer flex-col overflow-hidden rounded-lg border bg-card transition-colors ${
+                          checked
+                            ? "border-primary ring-1 ring-primary/30"
+                            : "border-border opacity-70 hover:opacity-100"
+                        } ${extractingPdf ? "pointer-events-none" : ""}`}
+                      >
+                        <div className="flex aspect-[1/1.414] items-center justify-center bg-white p-1.5">
+                          {/* eslint-disable-next-line @next/next/no-img-element */}
+                          <img
+                            src={thumb.thumbnailDataUrl}
+                            alt={`Xem trước trang ${thumb.pageNumber}`}
+                            className="max-h-full max-w-full object-contain"
+                          />
+                        </div>
+                        <div className="flex items-center justify-between border-t border-border bg-card px-2.5 py-1.5 text-xs">
+                          <span className="font-mono font-semibold tabular-nums text-foreground">
+                            Trang {thumb.pageNumber}
+                          </span>
+                          <input
+                            type="checkbox"
+                            checked={checked}
+                            disabled={extractingPdf}
+                            onChange={() =>
+                              togglePageSelection(thumb.pageNumber)
+                            }
+                            aria-label={`Chọn trang ${thumb.pageNumber}`}
+                            className="h-4 w-4 rounded border-border accent-primary"
+                          />
+                        </div>
+                      </label>
+                    );
+                  })}
+                </div>
+
+                <div className="flex flex-wrap items-center justify-between gap-3 border-t border-border pt-3">
+                  <label className="inline-flex cursor-pointer items-center gap-2 text-xs font-medium text-foreground sm:text-sm">
+                    <input
+                      type="checkbox"
+                      checked={hasAnswerKey}
+                      disabled={extractingPdf}
+                      onChange={(e) => setHasAnswerKey(e.target.checked)}
+                      className="h-4 w-4 rounded border-border accent-primary"
+                    />
+                    <span>
+                      Đề PDF có sẵn đáp án (tô đậm/gạch chân/bảng đáp án) hoặc
+                      lời giải
+                    </span>
+                  </label>
+
+                  <div className="flex items-center gap-2">
+                    {extractingPdf ? (
+                      <button
+                        type="button"
+                        onClick={handleCancelExtraction}
+                        className="inline-flex items-center gap-1.5 rounded-lg border border-destructive/40 bg-destructive-soft px-4 py-2 text-xs font-semibold text-destructive hover:opacity-90"
+                      >
+                        <Ban className="h-4 w-4" aria-hidden="true" />
+                        <span>Hủy</span>
+                      </button>
+                    ) : (
+                      <button
+                        type="button"
+                        disabled={selectedPages.size === 0 || saving}
+                        onClick={() => void handleExtractPdf()}
+                        className="inline-flex items-center gap-2 rounded-lg bg-primary px-4 py-2 text-sm font-semibold text-on-primary transition-colors hover:bg-primary-hover disabled:opacity-50"
+                      >
+                        <Sparkles className="h-4 w-4" aria-hidden="true" />
+                        <span>
+                          {parsed && pendingPdfPagesCount > 0
+                            ? "Trích xuất lại PDF"
+                            : `Bắt đầu trích xuất (${allPagesSelected ? "tất cả " : ""}${selectedPages.size} trang)`}
+                        </span>
+                      </button>
+                    )}
+                  </div>
+                </div>
+
+                {extractingPdf && extractProgress && (
+                  <div className="space-y-1.5 rounded-lg border border-secondary/30 bg-primary-soft/70 px-4 py-3">
+                    <div className="flex items-center justify-between gap-2 text-xs text-primary">
+                      <span className="inline-flex items-center gap-2 font-medium">
+                        <Loader2
+                          className="h-3.5 w-3.5 animate-spin text-secondary"
+                          aria-hidden="true"
+                        />
+                        {extractProgress.label}
+                      </span>
+                      <span className="font-mono font-semibold tabular-nums text-secondary">
+                        {extractProgress.total > 0
+                          ? Math.round(
+                              (extractProgress.done / extractProgress.total) *
+                                100,
+                            )
+                          : 0}
+                        %
+                      </span>
+                    </div>
+                    <div className="h-1.5 w-full overflow-hidden rounded-full bg-white">
+                      <div
+                        className="h-full rounded-full bg-secondary transition-all duration-300"
+                        style={{
+                          width: `${
+                            extractProgress.total > 0
+                              ? Math.max(
+                                  6,
+                                  Math.round(
+                                    (extractProgress.done /
+                                      extractProgress.total) *
+                                      100,
+                                  ),
+                                )
+                              : 10
+                          }%`,
+                        }}
+                      />
+                    </div>
+                  </div>
+                )}
+              </div>
+            )}
+          </div>
+        )}
 
         {error && (
           <div className="flex items-center gap-2 rounded-lg border border-destructive/30 bg-destructive-soft px-3.5 py-2.5 text-sm text-destructive">
@@ -397,26 +1043,44 @@ export function UploadAndDraftsTab({
         {parsed && (
           <div className="space-y-4">
             {/* Parse counts summary */}
-            <div className="flex flex-wrap items-center gap-2 rounded-lg border border-border bg-background px-4 py-3 text-xs">
-              <FileText className="h-4 w-4 text-primary" aria-hidden="true" />
-              <span className="font-medium text-foreground">
-                {sourceFilename}
-              </span>
-              <span className="rounded-full bg-muted px-2.5 py-0.5 font-mono tabular-nums text-foreground">
-                Tổng: {parsed.counts.total} câu
-              </span>
-              <span className="rounded-full bg-secondary-soft px-2.5 py-0.5 font-mono tabular-nums text-secondary">
-                TN: {parsed.counts.mcq}
-              </span>
-              <span className="rounded-full bg-success-soft px-2.5 py-0.5 font-mono tabular-nums text-success">
-                ĐS: {parsed.counts.true_false}
-              </span>
-              <span className="rounded-full bg-warning-soft px-2.5 py-0.5 font-mono tabular-nums text-warning">
-                TLN: {parsed.counts.short_answer}
-              </span>
-              <span className="rounded-full bg-muted px-2.5 py-0.5 font-mono tabular-nums text-primary">
-                TL: {parsed.counts.essay}
-              </span>
+            <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-border bg-background px-4 py-3 text-xs">
+              <div className="flex flex-wrap items-center gap-2">
+                <FileText className="h-4 w-4 text-primary" aria-hidden="true" />
+                <span className="font-medium text-foreground">
+                  {sourceFilename}
+                </span>
+                <span className="rounded-full bg-muted px-2.5 py-0.5 font-mono tabular-nums text-foreground">
+                  Tổng: {parsed.counts.total} câu
+                </span>
+                <span className="rounded-full bg-secondary-soft px-2.5 py-0.5 font-mono tabular-nums text-secondary">
+                  TN: {parsed.counts.mcq}
+                </span>
+                <span className="rounded-full bg-success-soft px-2.5 py-0.5 font-mono tabular-nums text-success">
+                  ĐS: {parsed.counts.true_false}
+                </span>
+                <span className="rounded-full bg-warning-soft px-2.5 py-0.5 font-mono tabular-nums text-warning">
+                  TLN: {parsed.counts.short_answer}
+                </span>
+                <span className="rounded-full bg-muted px-2.5 py-0.5 font-mono tabular-nums text-primary">
+                  TL: {parsed.counts.essay}
+                </span>
+                {pendingPdfPagesCount > 0 && (
+                  <span className="rounded-full border border-primary/30 bg-primary-soft px-2.5 py-0.5 font-mono font-semibold tabular-nums text-primary">
+                    Nguồn cắt hình: {pendingPdfPagesCount} trang PDF
+                  </span>
+                )}
+              </div>
+
+              {rawTexSource.trim() && (
+                <button
+                  type="button"
+                  onClick={handleDownloadCurrentTex}
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-border bg-card px-2.5 py-1 text-xs font-semibold text-foreground hover:bg-muted"
+                >
+                  <Download className="h-3.5 w-3.5 text-primary" aria-hidden="true" />
+                  <span>Tải file .tex</span>
+                </button>
+              )}
             </div>
 
             {parsed.warnings.length > 0 && (
@@ -574,7 +1238,9 @@ export function UploadAndDraftsTab({
                 onClick={() => {
                   setParsed(null);
                   setSourceFilename("");
+                  setRawTexSource("");
                   setTitle("");
+                  clearPendingPdfPages();
                 }}
                 className="rounded-lg border border-border bg-card px-4 py-2 text-sm font-medium text-foreground hover:bg-muted"
               >
@@ -582,7 +1248,7 @@ export function UploadAndDraftsTab({
               </button>
               <button
                 type="submit"
-                disabled={saving}
+                disabled={saving || parsed.questions.length === 0}
                 className="inline-flex items-center gap-2 rounded-lg bg-primary px-5 py-2 text-sm font-medium text-on-primary transition-colors hover:bg-primary-hover disabled:opacity-60"
               >
                 {saving ? (

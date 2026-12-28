@@ -8,6 +8,7 @@ import {
   ChevronRight,
   ClipboardPaste,
   Code2,
+  Crop,
   ImagePlus,
   Loader2,
   Sparkles,
@@ -70,6 +71,9 @@ interface ExamQuestionCardProps {
   onUploadImage: (file: File) => void;
   onViewTex: () => void;
   onNotice?: (message: string) => void;
+  hasPdfSource?: boolean;
+  suggestedPdfPage?: number | null;
+  onOpenPdfCrop?: () => void;
 }
 
 export function ExamQuestionCard({
@@ -86,6 +90,9 @@ export function ExamQuestionCard({
   onUploadImage,
   onViewTex,
   onNotice,
+  hasPdfSource = false,
+  suggestedPdfPage = null,
+  onOpenPdfCrop,
 }: ExamQuestionCardProps) {
   const [showLatexEditor, setShowLatexEditor] = useState(false);
   const [showSteps, setShowSteps] = useState(
@@ -424,6 +431,20 @@ export function ExamQuestionCard({
         </div>
 
         <div className="flex flex-wrap items-center gap-1.5">
+          {!question.image_url && hasPdfSource && onOpenPdfCrop && (
+            <button
+              type="button"
+              onClick={onOpenPdfCrop}
+              className="inline-flex items-center gap-1 rounded-lg border border-primary/40 bg-primary-soft px-2.5 py-1.5 text-xs font-semibold text-primary hover:opacity-90"
+            >
+              <Crop className="h-3.5 w-3.5" aria-hidden="true" />
+              <span>
+                {suggestedPdfPage
+                  ? `Cắt hình PDF (Tr. ${suggestedPdfPage})`
+                  : "Cắt hình từ PDF"}
+              </span>
+            </button>
+          )}
           {!question.image_url && (
             <button
               type="button"
@@ -558,7 +579,18 @@ export function ExamQuestionCard({
             alt={`Hình minh họa câu ${index + 1}`}
             className="max-h-60 rounded-lg border border-border bg-white object-contain"
           />
-          <div className="flex items-center gap-1.5">
+          <div className="flex flex-wrap items-center gap-1.5">
+            {hasPdfSource && onOpenPdfCrop && (
+              <button
+                type="button"
+                disabled={uploadingImage}
+                onClick={onOpenPdfCrop}
+                className="inline-flex items-center gap-1 rounded-lg border border-primary/40 bg-primary-soft px-2.5 py-1.5 text-xs font-semibold text-primary hover:opacity-90 disabled:opacity-50"
+              >
+                <Crop className="h-3.5 w-3.5" aria-hidden="true" />
+                <span>Cắt hình từ PDF</span>
+              </button>
+            )}
             <button
               type="button"
               disabled={uploadingImage}
@@ -613,6 +645,22 @@ export function ExamQuestionCard({
             </div>
 
             <div className="flex flex-wrap items-center gap-1.5">
+              {hasPdfSource && onOpenPdfCrop && (
+                <button
+                  type="button"
+                  disabled={uploadingImage}
+                  onClick={onOpenPdfCrop}
+                  className="inline-flex items-center gap-1.5 rounded-lg bg-secondary px-3 py-1.5 text-xs font-semibold text-on-secondary hover:opacity-90 disabled:opacity-60"
+                >
+                  <Crop className="h-3.5 w-3.5" aria-hidden="true" />
+                  <span>
+                    {suggestedPdfPage
+                      ? `Cắt hình từ PDF (Tr. ${suggestedPdfPage})`
+                      : "Cắt hình từ PDF"}
+                  </span>
+                </button>
+              )}
+
               <button
                 type="button"
                 disabled={uploadingImage}

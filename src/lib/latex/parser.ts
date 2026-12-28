@@ -39,6 +39,7 @@ export interface ParsedTexQuestion {
   warnings: string[];
   rawTex: string;
   needsImage: boolean;
+  missingImagePage: number | null;
 }
 
 export interface ParsedTexExam {
@@ -1222,8 +1223,10 @@ function extractTitle(preambleAndBody: string): string | null {
   return null;
 }
 
+const MISSING_IMAGE_PAGE_REGEX = /%\[MISSING_IMAGE_PAGE_(\d+)\]/i;
+
 const MISSING_IMAGE_TEX_PATTERN =
-  /\\immini\b|\\begin\{tikzpicture\}|\\includegraphics\b/i;
+  /\\immini\b|\\begin\{tikzpicture\}|\\includegraphics\b|%\[MISSING_IMAGE_PAGE_\d+\]/i;
 
 const MISSING_IMAGE_TEXT_PATTERNS: RegExp[] = [
   /hình\s*(?:vẽ\s*)?(?:bên|dưới|trên|sau|minh\s*họa|\d)/i,
@@ -1232,6 +1235,17 @@ const MISSING_IMAGE_TEXT_PATTERNS: RegExp[] = [
   /quan\s*sát\s*(?:hình|đồ\s*thị)/i,
   /hình\s*vẽ\s*(?:bên|sau|dưới|trên)?/i,
 ];
+
+/**
+ * Đọc số trang PDF gốc được AI đánh dấu qua chú thích `%[MISSING_IMAGE_PAGE_<N>]`.
+ */
+export function extractMissingImagePage(rawBlockTex?: string | null): number | null {
+  if (!rawBlockTex) return null;
+  const match = MISSING_IMAGE_PAGE_REGEX.exec(rawBlockTex);
+  if (!match) return null;
+  const page = Number.parseInt(match[1], 10);
+  return Number.isInteger(page) && page >= 1 ? page : null;
+}
 
 /**
  * Phát hiện câu hỏi có nhắc tới hình vẽ / đồ thị hoặc chứa `\immini`/`tikzpicture`/`\includegraphics`
@@ -1566,6 +1580,7 @@ export function parseTexExam(rawTex: string): ParsedTexExam {
       ? splitSolutionQuick(rawSolution, partType)
       : [];
     const rawTexBlock = normalizedInput.slice(startIdx, envEnd.endIndex);
+    const missingImagePage = extractMissingImagePage(rawTexBlock);
     const needsImage = detectMissingImage(
       { stem, image_url: null, options },
       rawTexBlock,
@@ -1589,6 +1604,7 @@ export function parseTexExam(rawTex: string): ParsedTexExam {
       warnings: uniqueWarnings,
       rawTex: rawTexBlock,
       needsImage,
+      missingImagePage,
     });
   }
 

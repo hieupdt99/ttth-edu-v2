@@ -10,6 +10,7 @@ import {
   CheckCircle2,
   Code2,
   Copy,
+  Download,
   Loader2,
   Lock,
   Plus,
@@ -24,6 +25,7 @@ import { useModalBehavior } from "@/components/ui/useModalBehavior";
 import { ConfirmDeleteModal } from "./ConfirmDeleteModal";
 import {
   detectMissingImage,
+  extractMissingImagePage,
   extractRawExBlocks,
   normalizeSolutionSteps,
   parseTexExam,
@@ -51,6 +53,8 @@ import {
 } from "./format";
 import { ExamQuestionCard } from "./ExamQuestionCard";
 import { ExamPolicyFields } from "./ExamPolicyFields";
+import { usePdfSession } from "./PdfSessionContext";
+import { PdfFigureCropModal } from "./PdfFigureCropModal";
 
 interface ExamEditorProps {
   examId: string;
@@ -102,6 +106,19 @@ function formatTimeHHMM(dateOrIso: Date | string | null | undefined): string {
   }).format(d);
 }
 
+function slugifyFilename(title: string): string {
+  const normalized = title
+    .normalize("NFD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .replace(/đ/g, "d")
+    .replace(/Đ/g, "D")
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, "-")
+    .replace(/^-+|-+$/g, "")
+    .slice(0, 64);
+  return normalized || "de-thi-thu";
+}
+
 function defaultMcqOptions(): McqOptions {
   return { A: "", B: "", C: "", D: "" };
 }
@@ -138,6 +155,8 @@ function mapRawQuestion(q: RawExamQuestion): QuestionEditable {
 export function ExamEditor({ examId }: ExamEditorProps) {
   const router = useRouter();
   const { toast } = useToast();
+  const { getPdfSession } = usePdfSession();
+  const pdfSession = getPdfSession(examId);
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [isDirty, setIsDirty] = useState(false);
@@ -171,6 +190,11 @@ export function ExamEditor({ examId }: ExamEditorProps) {
   const [viewTexTarget, setViewTexTarget] = useState<{
     label: string;
     content: string;
+  } | null>(null);
+  const [cropModalTarget, setCropModalTarget] = useState<{
+    localId: string;
+    label: string;
+    suggestedPage: number | null;
   } | null>(null);
 
   // Exam metadata
@@ -307,6 +331,7 @@ export function ExamEditor({ examId }: ExamEditorProps) {
     const missingImageSet = new Set<string>();
     const unsplitSet = new Set<string>();
     const unclassifiedSet = new Set<string>();
+    const pdfPageHintMap = new Map<string, number | null>();
 
     const counts = {
       total: questions.length,
@@ -326,6 +351,9 @@ export function ExamEditor({ examId }: ExamEditorProps) {
 
       const rawBlock =
         rawExBlocks.length === questions.length ? rawExBlocks[idx] : null;
+      const hintedPage =
+        q.pdf_page_hint ?? extractMissingImagePage(rawBlock);
+      pdfPageHintMap.set(q.localId, hintedPage);
       if (detectMissingImage(q, rawBlock)) {
         missingImageSet.add(q.localId);
         counts.missing_image += 1;
@@ -345,6 +373,7 @@ export function ExamEditor({ examId }: ExamEditorProps) {
       missingImageSet,
       unsplitSet,
       unclassifiedSet,
+      pdfPageHintMap,
     };
   }, [questions, rawExBlocks]);
 
@@ -491,17 +520,24 @@ export function ExamEditor({ examId }: ExamEditorProps) {
     router.push("/teacher/exams");
   }
 
-  async function handleUploadImage(localId: string, file: File) {
+  async function handleUploadImage(
+    localId: string,
+    file: File,
+    options?: { skipCompress?: boolean },
+  ) {
     setUploadingQuestionId(localId);
     setError(null);
     setNotice(null);
     try {
-      const compressed = await compressImageToBlob(file);
-      const uploadFile = new File(
-        [compressed.blob],
-        `question-${Date.now()}.${compressed.ext}`,
-        { type: compressed.mimeType },
-      );
+      let uploadFile = file;
+      if (!options?.skipCompress) {
+        const compressed = await compressImageToBlob(file);
+        uploadFile = new File(
+          [compressed.blob],
+          `question-${Date.now()}.${compressed.ext}`,
+          { type: compressed.mimeType },
+        );
+      }
 
       const formData = new FormData();
       formData.append("file", uploadFile);
@@ -511,8 +547,9 @@ export function ExamEditor({ examId }: ExamEditorProps) {
       });
       const data = (await res.json()) as { url?: string; error?: string };
       if (!res.ok || !data.url) {
-        setError(data.error || "Không thể tải ảnh minh họa lên.");
-        return;
+        const msg = data.error || "Không thể tải ảnh minh họa lên.";
+        setError(msg);
+        throw new Error(msg);
       }
       setQuestions((prev) =>
         prev.map((q) =>
@@ -523,11 +560,14 @@ export function ExamEditor({ examId }: ExamEditorProps) {
       setNotice("Đã nén WebP & tải ảnh minh họa lên exam-assets.");
       toast.success("Đã tải ảnh minh họa câu hỏi lên.");
     } catch (err) {
-      setError(
+      const msg =
         err instanceof Error
           ? err.message
-          : "Lỗi xử lý hoặc tải ảnh minh họa lên.",
-      );
+          : "Lỗi xử lý hoặc tải ảnh minh họa lên.";
+      setError(msg);
+      if (options?.skipCompress) {
+        throw err instanceof Error ? err : new Error(msg);
+      }
     } finally {
       setUploadingQuestionId(null);
     }
@@ -905,6 +945,7 @@ export function ExamEditor({ examId }: ExamEditorProps) {
         raw_solution: pq.rawSolution,
         solution_steps: pq.solutionSteps,
         ai_warning: null,
+        pdf_page_hint: pq.missingImagePage,
       };
     });
 
@@ -921,6 +962,27 @@ export function ExamEditor({ examId }: ExamEditorProps) {
       `Đã phân tích lại ${updated.length} câu từ mã .tex gốc. Bấm "Lưu nháp" để ghi nhận thay đổi.`,
     );
     toast.success(`Đã phân tích lại ${updated.length} câu từ mã .tex gốc.`);
+  }
+
+  function handleDownloadTex(overrideContent?: string) {
+    const content =
+      overrideContent?.trim() ||
+      sourceTex.trim() ||
+      reconstructTexFromQuestions(questions, title);
+    if (!content) {
+      toast.error("Chưa có nội dung mã .tex để tải xuống.");
+      return;
+    }
+    const blob = new Blob([content], { type: "text/plain;charset=utf-8" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = `${slugifyFilename(title)}.tex`;
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+    URL.revokeObjectURL(url);
+    toast.success("Đã tải file .tex về máy.");
   }
 
   function handleViewQuestionTex(q: QuestionEditable, idx: number) {
@@ -1279,6 +1341,15 @@ export function ExamEditor({ examId }: ExamEditorProps) {
               <Code2 className="h-3.5 w-3.5" aria-hidden="true" />
               <span>Sửa toàn bộ mã .tex gốc</span>
             </button>
+
+            <button
+              type="button"
+              onClick={() => handleDownloadTex()}
+              className="inline-flex items-center gap-1.5 rounded-lg border border-border bg-card px-3 py-1.5 text-xs font-semibold text-foreground hover:bg-muted"
+            >
+              <Download className="h-3.5 w-3.5 text-primary" aria-hidden="true" />
+              <span>Tải file .tex</span>
+            </button>
           </div>
         </div>
 
@@ -1388,6 +1459,16 @@ export function ExamEditor({ examId }: ExamEditorProps) {
               onUploadImage={(file) => void handleUploadImage(q.localId, file)}
               onViewTex={() => handleViewQuestionTex(q, originalIndex)}
               onNotice={(msg) => setNotice(msg)}
+              hasPdfSource={Boolean(pdfSession && pdfSession.pages.length > 0)}
+              suggestedPdfPage={questionMeta.pdfPageHintMap.get(q.localId) ?? null}
+              onOpenPdfCrop={() =>
+                setCropModalTarget({
+                  localId: q.localId,
+                  label: `Câu #${originalIndex + 1}`,
+                  suggestedPage:
+                    questionMeta.pdfPageHintMap.get(q.localId) ?? null,
+                })
+              }
             />
           ))}
         </div>
@@ -1508,6 +1589,14 @@ export function ExamEditor({ examId }: ExamEditorProps) {
             <div className="flex flex-wrap items-center justify-end gap-2 border-t border-border px-5 py-3">
               <button
                 type="button"
+                onClick={() => handleDownloadTex(fullTexDraft)}
+                className="mr-auto inline-flex items-center gap-1.5 rounded-lg border border-border bg-card px-3.5 py-2 text-xs font-semibold text-foreground hover:bg-muted"
+              >
+                <Download className="h-3.5 w-3.5 text-primary" aria-hidden="true" />
+                <span>Tải file .tex</span>
+              </button>
+              <button
+                type="button"
                 onClick={() => setFullTexModalOpen(false)}
                 className="rounded-lg border border-border bg-card px-4 py-2 text-xs font-semibold text-foreground hover:bg-muted"
               >
@@ -1613,6 +1702,22 @@ export function ExamEditor({ examId }: ExamEditorProps) {
           router.push("/teacher/exams");
         }}
       />
+
+      {pdfSession && pdfSession.pages.length > 0 && (
+        <PdfFigureCropModal
+          open={Boolean(cropModalTarget)}
+          pages={pdfSession.pages}
+          initialPageNumber={cropModalTarget?.suggestedPage ?? null}
+          questionLabel={cropModalTarget?.label ?? "Câu hỏi"}
+          onClose={() => setCropModalTarget(null)}
+          onConfirmCrop={async (croppedFile) => {
+            if (!cropModalTarget) return;
+            await handleUploadImage(cropModalTarget.localId, croppedFile, {
+              skipCompress: true,
+            });
+          }}
+        />
+      )}
     </div>
   );
 }

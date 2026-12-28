@@ -85,6 +85,7 @@ export interface QuestionEditable {
   raw_solution: string | null;
   solution_steps: SolutionStep[];
   ai_warning?: string | null;
+  pdf_page_hint?: number | null;
 }
 
 export interface SubmissionListItem {
