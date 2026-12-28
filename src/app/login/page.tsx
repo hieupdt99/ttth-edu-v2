@@ -42,11 +42,11 @@ export default async function LoginPage({ searchParams }: LoginPageProps) {
 
             <div className="hidden space-y-2 pt-2 md:block">
               <h1 className="text-2xl font-bold tracking-tight text-foreground">
-                Không gian học tập &amp; thi thử nghiêm túc
+                Thi thử trực tuyến
               </h1>
               <p className="text-sm leading-relaxed text-muted-foreground">
-                Bản Dạy thêm — GV Phạm Đoàn Trung Hiếu. Giao diện sáng rõ, dịu mắt
-                cho các bài thi 60–90 phút.
+                Luyện đề Toán THPT, làm bài trực tuyến, chấm điểm nhanh và xem
+                lời giải chi tiết.
               </p>
             </div>
           </div>
@@ -57,21 +57,26 @@ export default async function LoginPage({ searchParams }: LoginPageProps) {
                 className="h-4 w-4 shrink-0 text-secondary"
                 aria-hidden="true"
               />
-              <span>Đề thi chuẩn 4 phần: TN, Đúng/Sai, TLN &amp; Tự luận</span>
+              <span>
+                Đề thi chuẩn 4 phần: Trắc nghiệm, Đúng/Sai, Trả lời ngắn &amp;
+                Tự luận
+              </span>
             </li>
             <li className="flex items-center gap-2.5">
               <Timer
                 className="h-4 w-4 shrink-0 text-secondary"
                 aria-hidden="true"
               />
-              <span>Tự động lưu nháp &amp; nộp ảnh tự luận nhanh</span>
+              <span>Nộp ảnh tự luận ngay trên điện thoại</span>
             </li>
             <li className="flex items-center gap-2.5">
               <ShieldCheck
                 className="h-4 w-4 shrink-0 text-secondary"
                 aria-hidden="true"
               />
-              <span>Phân quyền chặt chẽ giữa Giáo viên và Học sinh</span>
+              <span>
+                Chấm điểm tức thì, xem lời giải từng bước &amp; theo dõi tiến bộ
+              </span>
             </li>
           </ul>
         </section>
