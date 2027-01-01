@@ -14,6 +14,7 @@ import {
   ImageOff,
   Loader2,
   PenSquare,
+  RefreshCw,
   RotateCcw,
   RotateCw,
   Save,
@@ -66,6 +67,7 @@ export function EssayGradingModal({
   const [data, setData] = useState<SubmissionDetailPayload | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [lockConflict, setLockConflict] = useState(false);
   const [notice, setNotice] = useState<string | null>(null);
 
   // Tab switcher: essay grading workspace vs full submission review
@@ -111,6 +113,7 @@ export function EssayGradingModal({
   const loadSubmission = useCallback(async (id: string) => {
     setLoading(true);
     setError(null);
+    setLockConflict(false);
     setNotice(null);
     setCroppedDataUrls({});
     setShowOriginalMap({});
@@ -307,6 +310,7 @@ export function EssayGradingModal({
       if (!data) return;
       setSaving(true);
       setError(null);
+      setLockConflict(false);
       setNotice(null);
 
       const payloadGrades: Record<
@@ -330,12 +334,28 @@ export function EssayGradingModal({
             body: JSON.stringify({
               essayGrades: payloadGrades,
               markGraded: true,
+              expectedUpdatedAt: data.submission.updated_at,
             }),
           },
         );
-        const json = (await res.json()) as { error?: string };
+        const json = (await res.json()) as {
+          submission?: {
+            status: "pending_essay" | "graded";
+            auto_score: number;
+            essay_score: number;
+            total_score: number;
+            essay_grades: Record<string, EssayGradeItem>;
+            graded_at: string | null;
+            updated_at: string;
+          };
+          code?: string;
+          error?: string;
+        };
         if (!res.ok) {
           const msg = json.error || "Không thể lưu điểm tự luận.";
+          if (res.status === 409 || json.code === "OPTIMISTIC_LOCK_CONFLICT") {
+            setLockConflict(true);
+          }
           setError(msg);
           toast.error(msg);
           return;
@@ -363,13 +383,27 @@ export function EssayGradingModal({
                   ...prev,
                   submission: {
                     ...prev.submission,
-                    status: "graded",
-                    essay_score: Number(currentTotalEssayScore.toFixed(2)),
-                    total_score: Number(
-                      (
-                        prev.submission.auto_score + currentTotalEssayScore
-                      ).toFixed(2),
-                    ),
+                    status: json.submission?.status ?? "graded",
+                    essay_score:
+                      typeof json.submission?.essay_score === "number"
+                        ? json.submission.essay_score
+                        : Number(currentTotalEssayScore.toFixed(2)),
+                    total_score:
+                      typeof json.submission?.total_score === "number"
+                        ? json.submission.total_score
+                        : Number(
+                            (
+                              prev.submission.auto_score + currentTotalEssayScore
+                            ).toFixed(2),
+                          ),
+                    essay_grades:
+                      json.submission?.essay_grades ?? prev.submission.essay_grades,
+                    graded_at:
+                      json.submission?.graded_at !== undefined
+                        ? json.submission.graded_at
+                        : prev.submission.graded_at,
+                    updated_at:
+                      json.submission?.updated_at ?? prev.submission.updated_at,
                   },
                 }
               : null,
@@ -868,7 +902,20 @@ export function EssayGradingModal({
         {(error || notice) && (
           <div className="border-b border-border px-4 py-2">
             {error && (
-              <p className="text-xs font-medium text-destructive">{error}</p>
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <p className="text-xs font-medium text-destructive">{error}</p>
+                {lockConflict && data && (
+                  <button
+                    type="button"
+                    disabled={loading || saving}
+                    onClick={() => void loadSubmission(data.submission.id)}
+                    className="inline-flex items-center gap-1.5 rounded-lg border border-destructive/40 bg-card px-2.5 py-1 text-xs font-semibold text-destructive hover:bg-destructive-soft disabled:opacity-50"
+                  >
+                    <RefreshCw className="h-3.5 w-3.5" aria-hidden="true" />
+                    <span>Tải lại điểm mới nhất</span>
+                  </button>
+                )}
+              </div>
             )}
             {notice && (
               <p className="flex items-center gap-1.5 text-xs font-medium text-success">

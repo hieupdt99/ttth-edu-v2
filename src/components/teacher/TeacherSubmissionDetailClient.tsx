@@ -307,6 +307,9 @@ export function TeacherSubmissionDetailClient({
     Record<string, { score: string; feedback: string }>
   >({});
   const [savingEssayId, setSavingEssayId] = useState<string | null>(null);
+  const [lockConflictMessage, setLockConflictMessage] = useState<string | null>(
+    null,
+  );
 
   // Modal essay grading (with AI crop & AI draft grade)
   const [gradingModalSubId, setGradingModalSubId] = useState<string | null>(null);
@@ -316,6 +319,7 @@ export function TeacherSubmissionDetailClient({
   const loadDetail = useCallback(async () => {
     setLoading(true);
     setError(null);
+    setLockConflictMessage(null);
     try {
       const res = await fetch(`/api/teacher/submissions/${submissionId}`, {
         cache: "no-store",
@@ -550,6 +554,7 @@ export function TeacherSubmissionDetailClient({
     }
 
     setSavingEssayId(questionId);
+    setLockConflictMessage(null);
     try {
       const payloadGrades: Record<
         string,
@@ -583,13 +588,47 @@ export function TeacherSubmissionDetailClient({
           body: JSON.stringify({
             essayGrades: payloadGrades,
             markGraded: true,
+            expectedUpdatedAt: data.submission.updated_at,
           }),
         },
       );
-      const json = (await res.json()) as { error?: string };
+      const json = (await res.json()) as {
+        submission?: {
+          status: "pending_essay" | "graded";
+          essay_score: number;
+          total_score: number;
+          essay_grades: Record<string, EssayGradeItem>;
+          graded_at: string | null;
+          updated_at: string;
+        };
+        code?: string;
+        error?: string;
+      };
       if (!res.ok) {
-        toast.error(json.error || "Không thể lưu điểm tự luận.");
+        const msg = json.error || "Không thể lưu điểm tự luận.";
+        if (res.status === 409 || json.code === "OPTIMISTIC_LOCK_CONFLICT") {
+          setLockConflictMessage(msg);
+        }
+        toast.error(msg);
         return;
+      }
+      if (json.submission?.updated_at) {
+        setData((prev) =>
+          prev
+            ? {
+                ...prev,
+                submission: {
+                  ...prev.submission,
+                  status: json.submission!.status,
+                  essay_score: json.submission!.essay_score,
+                  total_score: json.submission!.total_score,
+                  essay_grades: json.submission!.essay_grades,
+                  graded_at: json.submission!.graded_at,
+                  updated_at: json.submission!.updated_at,
+                },
+              }
+            : null,
+        );
       }
       toast.success("Đã lưu điểm & nhận xét tự luận.");
       await loadDetail();
@@ -724,6 +763,24 @@ export function TeacherSubmissionDetailClient({
 
   return (
     <div className="space-y-5">
+      {lockConflictMessage && (
+        <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-destructive/40 bg-destructive-soft px-4 py-3 text-xs text-destructive">
+          <div className="flex items-center gap-2 font-medium">
+            <AlertTriangle className="h-4 w-4 shrink-0" aria-hidden="true" />
+            <span>{lockConflictMessage}</span>
+          </div>
+          <button
+            type="button"
+            disabled={loading}
+            onClick={() => void loadDetail()}
+            className="inline-flex items-center gap-1.5 rounded-lg border border-destructive/40 bg-card px-3 py-1.5 text-xs font-semibold text-destructive hover:bg-destructive/10 disabled:opacity-60"
+          >
+            <RefreshCw className="h-3.5 w-3.5" aria-hidden="true" />
+            <span>Tải lại bài nộp</span>
+          </button>
+        </div>
+      )}
+
       {/* Header Card (NON-STICKY) */}
       <section className="space-y-4 rounded-xl border border-border bg-card p-5">
         {/* Top nav row */}

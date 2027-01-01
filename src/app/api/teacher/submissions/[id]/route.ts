@@ -25,7 +25,7 @@ export async function GET(_request: Request, context: RouteContext) {
   const { data: submission, error: subError } = await admin
     .from("exam_submissions")
     .select(
-      "id, exam_id, student_id, attempt_number, status, answers, auto_score, essay_score, total_score, essay_grades, tab_switch_count, total_away_seconds, auto_submit_reason, focus_logs, essay_images_cleaned, started_at, submitted_at, graded_at, profiles(id, full_name, username, classes(id, name, grade)), mock_exams(id, title, grade, duration_minutes, enable_proctoring, max_tab_switches, scoring_config)",
+      "id, exam_id, student_id, attempt_number, status, answers, auto_score, essay_score, total_score, essay_grades, tab_switch_count, total_away_seconds, auto_submit_reason, focus_logs, essay_images_cleaned, started_at, submitted_at, graded_at, updated_at, profiles(id, full_name, username, classes(id, name, grade)), mock_exams(id, title, grade, duration_minutes, enable_proctoring, max_tab_switches, scoring_config)",
     )
     .eq("id", id)
     .maybeSingle();
@@ -216,6 +216,7 @@ export async function GET(_request: Request, context: RouteContext) {
       started_at: submission.started_at,
       submitted_at: submission.submitted_at,
       graded_at: submission.graded_at,
+      updated_at: submission.updated_at,
       student: {
         id: pObj?.id ?? submission.student_id,
         full_name: pObj?.full_name ?? "Học sinh",

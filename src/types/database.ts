@@ -12,6 +12,41 @@ export type Database = {
   };
   public: {
     Tables: {
+      bulk_import_requests: {
+        Row: {
+          created_at: string;
+          request_key: string;
+          response_summary: Json | null;
+          status: string;
+          teacher_id: string;
+          updated_at: string;
+        };
+        Insert: {
+          created_at?: string;
+          request_key: string;
+          response_summary?: Json | null;
+          status?: string;
+          teacher_id: string;
+          updated_at?: string;
+        };
+        Update: {
+          created_at?: string;
+          request_key?: string;
+          response_summary?: Json | null;
+          status?: string;
+          teacher_id?: string;
+          updated_at?: string;
+        };
+        Relationships: [
+          {
+            foreignKeyName: "bulk_import_requests_teacher_id_fkey";
+            columns: ["teacher_id"];
+            isOneToOne: false;
+            referencedRelation: "profiles";
+            referencedColumns: ["id"];
+          },
+        ];
+      };
       classes: {
         Row: {
           created_at: string;
@@ -206,6 +241,7 @@ export type Database = {
           tab_switch_count: number;
           total_away_seconds: number;
           total_score: number;
+          updated_at: string;
         };
         Insert: {
           answers?: NonNullable<Json>;
@@ -227,6 +263,7 @@ export type Database = {
           tab_switch_count?: number;
           total_away_seconds?: number;
           total_score?: number;
+          updated_at?: string;
         };
         Update: {
           answers?: NonNullable<Json>;
@@ -248,6 +285,7 @@ export type Database = {
           tab_switch_count?: number;
           total_away_seconds?: number;
           total_score?: number;
+          updated_at?: string;
         };
         Relationships: [
           {
@@ -270,6 +308,7 @@ export type Database = {
         Row: {
           answer_visibility_after_attempts: number | null;
           answer_visibility_mode: string;
+          client_request_key: string | null;
           close_at: string | null;
           created_at: string;
           created_by: string | null;
@@ -290,6 +329,7 @@ export type Database = {
         Insert: {
           answer_visibility_after_attempts?: number | null;
           answer_visibility_mode?: string;
+          client_request_key?: string | null;
           close_at?: string | null;
           created_at?: string;
           created_by?: string | null;
@@ -310,6 +350,7 @@ export type Database = {
         Update: {
           answer_visibility_after_attempts?: number | null;
           answer_visibility_mode?: string;
+          client_request_key?: string | null;
           close_at?: string | null;
           created_at?: string;
           created_by?: string | null;
@@ -380,6 +421,17 @@ export type Database = {
       [_ in never]: never;
     };
     Functions: {
+      claim_bulk_import_request: {
+        Args: {
+          p_request_key: string;
+          p_stale_seconds?: number;
+          p_teacher_id: string;
+        };
+        Returns: {
+          action: string;
+          response_summary: Json | null;
+        }[];
+      };
       cleanup_graded_essay_batch: {
         Args: {
           p_batch_limit?: number;
@@ -394,6 +446,21 @@ export type Database = {
           storage_paths: string[];
         }[];
       };
+      create_exam_with_questions_atomic: {
+        Args: {
+          p_client_request_key?: string | null;
+          p_exam: Json;
+          p_questions?: Json;
+        };
+        Returns: {
+          created_at: string;
+          deduplicated: boolean;
+          grade: number;
+          id: string;
+          status: string;
+          title: string;
+        }[];
+      };
       delete_submission_atomic: {
         Args: {
           p_submission_id: string;
@@ -405,6 +472,23 @@ export type Database = {
           storage_paths: string[];
           student_id: string | null;
         }[];
+      };
+      find_existing_student_name_class_matches: {
+        Args: {
+          p_pairs: Json;
+        };
+        Returns: {
+          class_id: string | null;
+          existing_count: number;
+          normalized_full_name: string;
+        }[];
+      };
+      find_existing_usernames_by_prefixes: {
+        Args: {
+          p_exact_usernames?: string[];
+          p_prefixes?: string[];
+        };
+        Returns: string[];
       };
       get_active_exam_sessions: {
         Args: {

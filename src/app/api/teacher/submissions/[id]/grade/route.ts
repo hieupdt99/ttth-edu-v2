@@ -23,6 +23,7 @@ export async function PATCH(request: Request, context: RouteContext) {
       { score?: unknown; feedback?: unknown; aiDraft?: EssayGradeDraft }
     >;
     markGraded?: boolean;
+    expectedUpdatedAt?: unknown;
   };
   try {
     body = (await request.json()) as typeof body;
@@ -33,10 +34,24 @@ export async function PATCH(request: Request, context: RouteContext) {
     );
   }
 
+  const expectedUpdatedAt =
+    typeof body.expectedUpdatedAt === "string"
+      ? body.expectedUpdatedAt.trim()
+      : "";
+  if (!expectedUpdatedAt || Number.isNaN(Date.parse(expectedUpdatedAt))) {
+    return NextResponse.json(
+      {
+        error:
+          "Thiếu hoặc sai thông tin phiên bản bài nộp (expectedUpdatedAt). Vui lòng tải lại trang rồi thử lưu lại.",
+      },
+      { status: 400 },
+    );
+  }
+
   const admin = createAdminClient();
   const { data: submission, error: subError } = await admin
     .from("exam_submissions")
-    .select("id, exam_id, auto_score, essay_grades")
+    .select("id, exam_id, auto_score, essay_grades, updated_at")
     .eq("id", id)
     .maybeSingle();
 
@@ -61,18 +76,30 @@ export async function PATCH(request: Request, context: RouteContext) {
   }
 
   const existingGrades =
-    submission.essay_grades && typeof submission.essay_grades === "object"
+    submission.essay_grades &&
+    typeof submission.essay_grades === "object" &&
+    !Array.isArray(submission.essay_grades)
       ? (submission.essay_grades as unknown as Record<string, EssayGradeItem>)
       : {};
 
-  const incoming = body.essayGrades ?? {};
-  const nextGrades: Record<string, EssayGradeItem> = { ...existingGrades };
+  const incoming =
+    body.essayGrades &&
+    typeof body.essayGrades === "object" &&
+    !Array.isArray(body.essayGrades)
+      ? body.essayGrades
+      : {};
+
+  // Chỉ giữ đúng các câu tự luận hiện hữu trong essayQuestions (lọc sạch key mồ côi)
+  const nextGrades: Record<string, EssayGradeItem> = {};
   let essayScore = 0;
 
   for (const q of essayQuestions ?? []) {
     const maxPts = Number(q.max_points ?? 0);
     const input = incoming[q.id];
-    const rawScore = input !== undefined ? Number(input.score) : Number(existingGrades[q.id]?.score ?? 0);
+    const rawScore =
+      input !== undefined
+        ? Number(input.score)
+        : Number(existingGrades[q.id]?.score ?? 0);
     const clampedScore = Number.isFinite(rawScore)
       ? Number(Math.max(0, Math.min(maxPts, rawScore)).toFixed(2))
       : 0;
@@ -98,7 +125,8 @@ export async function PATCH(request: Request, context: RouteContext) {
   const totalScore = Number((autoScore + finalEssayScore).toFixed(2));
   const markGraded = body.markGraded !== false;
 
-  const { data: updated, error: updError } = await admin
+  // Optimistic Locking: chỉ cập nhật khi updated_at khớp đúng phiên bản client đang xem
+  const { data: updatedRows, error: updError } = await admin
     .from("exam_submissions")
     .update({
       essay_grades: nextGrades as unknown as NonNullable<Json>,
@@ -108,13 +136,42 @@ export async function PATCH(request: Request, context: RouteContext) {
       graded_at: markGraded ? new Date().toISOString() : null,
     })
     .eq("id", id)
-    .select("id, status, auto_score, essay_score, total_score, essay_grades, graded_at")
-    .single();
+    .eq("updated_at", expectedUpdatedAt)
+    .select(
+      "id, status, auto_score, essay_score, total_score, essay_grades, graded_at, updated_at",
+    );
 
-  if (updError || !updated) {
+  if (updError) {
+    console.error("[teacher/submissions/grade] update error:", updError);
     return NextResponse.json(
       { error: "Không thể lưu điểm tự luận." },
       { status: 500 },
+    );
+  }
+
+  const updated = Array.isArray(updatedRows) ? updatedRows[0] : null;
+  if (!updated) {
+    const { data: latest } = await admin
+      .from("exam_submissions")
+      .select("id, updated_at")
+      .eq("id", id)
+      .maybeSingle();
+
+    if (!latest) {
+      return NextResponse.json(
+        { error: "Bài nộp không còn tồn tại hoặc đã bị xóa." },
+        { status: 404 },
+      );
+    }
+
+    return NextResponse.json(
+      {
+        error:
+          "Bài nộp này vừa được cập nhật ở một tab hoặc thiết bị khác. Vui lòng tải lại để xem điểm mới nhất trước khi lưu đè.",
+        code: "OPTIMISTIC_LOCK_CONFLICT",
+        currentUpdatedAt: latest.updated_at,
+      },
+      { status: 409 },
     );
   }
 
@@ -127,6 +184,7 @@ export async function PATCH(request: Request, context: RouteContext) {
       total_score: Number(updated.total_score ?? 0),
       essay_grades: updated.essay_grades,
       graded_at: updated.graded_at,
+      updated_at: updated.updated_at,
     },
   });
 }

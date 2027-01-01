@@ -29,6 +29,7 @@ const ALLOWED_ESSAY_MIME_TYPES = new Set([
   "image/jpeg",
   "image/png",
 ]);
+const IDEMPOTENCY_KEY_REGEX = /^[A-Za-z0-9_-]{8,128}$/;
 
 function clampProctoringMetric(value: unknown): number {
   if (typeof value !== "number" || !Number.isFinite(value)) return 0;
@@ -116,30 +117,34 @@ export async function POST(
 
   const rawIdempotencyKey =
     typeof body.idempotencyKey === "string" ? body.idempotencyKey.trim() : "";
-  const idempotencyKey =
-    rawIdempotencyKey.length >= 8 && rawIdempotencyKey.length <= 128
-      ? rawIdempotencyKey
-      : null;
+  if (!IDEMPOTENCY_KEY_REGEX.test(rawIdempotencyKey)) {
+    return NextResponse.json(
+      {
+        error:
+          "Thiếu hoặc sai định dạng mã xác thực chống nộp trùng. Vui lòng tải lại trang phòng thi và thử nộp lại.",
+      },
+      { status: 400 },
+    );
+  }
+  const idempotencyKey = rawIdempotencyKey;
 
   // Idempotent retry check BEFORE window/max_attempts checks so network retries return the saved submission
-  if (idempotencyKey) {
-    const { data: existingByKey } = await admin
-      .from("exam_submissions")
-      .select("id, status, auto_score, total_score")
-      .eq("exam_id", examId)
-      .eq("student_id", auth.user.id)
-      .eq("client_submission_key", idempotencyKey)
-      .maybeSingle();
+  const { data: existingByKey } = await admin
+    .from("exam_submissions")
+    .select("id, status, auto_score, total_score")
+    .eq("exam_id", examId)
+    .eq("student_id", auth.user.id)
+    .eq("client_submission_key", idempotencyKey)
+    .maybeSingle();
 
-    if (existingByKey) {
-      return NextResponse.json({
-        submissionId: existingByKey.id,
-        status: existingByKey.status,
-        autoScore: Number(existingByKey.auto_score),
-        totalScore: Number(existingByKey.total_score),
-        deduplicated: true,
-      });
-    }
+  if (existingByKey) {
+    return NextResponse.json({
+      submissionId: existingByKey.id,
+      status: existingByKey.status,
+      autoScore: Number(existingByKey.auto_score),
+      totalScore: Number(existingByKey.total_score),
+      deduplicated: true,
+    });
   }
 
   const { data: exam, error: examError } = await admin

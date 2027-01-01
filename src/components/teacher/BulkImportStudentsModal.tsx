@@ -3,6 +3,7 @@
 import { useMemo, useRef, useState } from "react";
 import {
   AlertCircle,
+  AlertTriangle,
   CheckCircle2,
   ClipboardPaste,
   Download,
@@ -23,6 +24,7 @@ interface BulkImportStudentsModalProps {
   open: boolean;
   classes: ClassWithCount[];
   existingUsernames: Set<string>;
+  existingNameClassKeys?: Set<string>;
   onClose: () => void;
   onImported: (created: CreatedAccountItem[]) => void;
 }
@@ -35,8 +37,36 @@ interface ParsedStudentRow {
   password: string;
   className: string;
   classId: string | null;
+  hasExistingNameConflict: boolean;
+  isNameDupInFile: boolean;
   status: "valid" | "duplicate" | "error";
   message: string;
+}
+
+function createBulkRequestKey(): string {
+  if (
+    typeof crypto !== "undefined" &&
+    typeof crypto.randomUUID === "function"
+  ) {
+    return crypto.randomUUID();
+  }
+  const bytes = new Uint8Array(16);
+  if (typeof crypto !== "undefined" && typeof crypto.getRandomValues === "function") {
+    crypto.getRandomValues(bytes);
+  } else {
+    for (let i = 0; i < bytes.length; i += 1) {
+      bytes[i] = Math.floor(Math.random() * 256);
+    }
+  }
+  bytes[6] = (bytes[6] & 0x0f) | 0x40;
+  bytes[8] = (bytes[8] & 0x3f) | 0x80;
+  const hex = Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("");
+  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
+}
+
+function makeNameClassKey(fullName: string, classId: string | null): string {
+  const norm = fullName.trim().toLowerCase();
+  return norm ? `${norm}::${classId ?? ""}` : "";
 }
 
 interface CreatedAccountItem {
@@ -60,6 +90,7 @@ function buildPreviewRows(
   classes: ClassWithCount[],
   defaultClassId: string,
   existingUsernames: Set<string>,
+  existingNameClassKeys: Set<string>,
   usernameOverrides: Record<number, string>,
 ): ParsedStudentRow[] {
   const classByName = new Map<string, ClassWithCount>();
@@ -100,11 +131,25 @@ function buildPreviewRows(
     };
   });
 
+  // Đếm các cặp (Họ tên, Lớp) xuất hiện >= 2 lần ngay trong file nhập
+  const inFileNameClassCount = new Map<string, number>();
+  for (const item of resolvedInputs) {
+    const key = makeNameClassKey(item.fullName, item.resolvedClass?.id ?? null);
+    if (key) {
+      inFileNameClassCount.set(key, (inFileNameClassCount.get(key) ?? 0) + 1);
+    }
+  }
+
   // Track duplicates across the batch strictly by final username
   const seenInBatch = new Set<string>();
 
   return resolvedInputs.map((item) => {
     const { rowIndex, fullName, password, rawClassName, resolvedClass } = item;
+    const nameClassKey = makeNameClassKey(fullName, resolvedClass?.id ?? null);
+    const hasExistingNameConflict =
+      Boolean(nameClassKey) && existingNameClassKeys.has(nameClassKey);
+    const isNameDupInFile =
+      Boolean(nameClassKey) && (inFileNameClassCount.get(nameClassKey) ?? 0) > 1;
 
     let username = item.explicitUsername;
     let isAutoUsername = false;
@@ -130,6 +175,8 @@ function buildPreviewRows(
         password,
         className: resolvedClass?.name ?? rawClassName,
         classId: resolvedClass?.id ?? null,
+        hasExistingNameConflict: false,
+        isNameDupInFile: false,
         status: "error",
         message: "Thiếu họ tên",
       };
@@ -144,6 +191,8 @@ function buildPreviewRows(
         password,
         className: resolvedClass?.name ?? rawClassName,
         classId: resolvedClass?.id ?? null,
+        hasExistingNameConflict,
+        isNameDupInFile,
         status: "error",
         message:
           "Tài khoản không hợp lệ (2–50 ký tự, bắt đầu bằng chữ/số, chỉ chứa a-z, 0-9, ._ -)",
@@ -159,6 +208,8 @@ function buildPreviewRows(
         password,
         className: resolvedClass?.name ?? rawClassName,
         classId: resolvedClass?.id ?? null,
+        hasExistingNameConflict,
+        isNameDupInFile,
         status: "error",
         message: "Mật khẩu < 6 ký tự",
       };
@@ -173,6 +224,8 @@ function buildPreviewRows(
         password,
         className: resolvedClass?.name ?? rawClassName,
         classId: resolvedClass?.id ?? null,
+        hasExistingNameConflict,
+        isNameDupInFile,
         status: "duplicate",
         message: "Đã tồn tại trên hệ thống",
       };
@@ -187,6 +240,8 @@ function buildPreviewRows(
         password,
         className: resolvedClass?.name ?? rawClassName,
         classId: resolvedClass?.id ?? null,
+        hasExistingNameConflict,
+        isNameDupInFile,
         status: "duplicate",
         message: "Trùng trong danh sách nhập",
       };
@@ -201,15 +256,20 @@ function buildPreviewRows(
       password,
       className: resolvedClass?.name ?? "",
       classId: resolvedClass?.id ?? null,
+      hasExistingNameConflict,
+      isNameDupInFile,
       status: "valid",
-      message:
-        rawClassName && !classByName.has(rawClassName.toLowerCase())
+      message: hasExistingNameConflict
+        ? "Trùng tên trong lớp (cần xác nhận)"
+        : rawClassName && !classByName.has(rawClassName.toLowerCase())
           ? defaultCls
             ? `Dùng lớp mặc định (${defaultCls.name})`
             : "Chưa gán lớp"
-          : isAutoUsername
-            ? "Tự sinh · Hợp lệ"
-            : "Hợp lệ",
+          : isNameDupInFile && isAutoUsername
+            ? "Trùng tên trong file · Tự gắn hậu tố"
+            : isAutoUsername
+              ? "Tự sinh · Hợp lệ"
+              : "Hợp lệ",
     };
   });
 }
@@ -229,6 +289,7 @@ export function BulkImportStudentsModal({
   open,
   classes,
   existingUsernames,
+  existingNameClassKeys = new Set<string>(),
   onClose,
   onImported,
 }: BulkImportStudentsModalProps) {
@@ -247,13 +308,26 @@ export function BulkImportStudentsModal({
   const [usernameOverrides, setUsernameOverrides] = useState<
     Record<number, string>
   >({});
+  const [confirmDuplicateNames, setConfirmDuplicateNames] = useState(false);
+  const [serverDuplicateMatches, setServerDuplicateMatches] = useState<
+    Array<{
+      index: number;
+      fullName: string;
+      className: string;
+      existingCount: number;
+    }>
+  >([]);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [importResult, setImportResult] = useState<{
     created: CreatedAccountItem[];
     failed: Array<{ index: number; username: string; reason: string }>;
+    deduplicated?: boolean;
   } | null>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const submittingRef = useRef(false);
+  const requestKeyRef = useRef<string>("");
+  const submittedPasswordsByUsernameRef = useRef<Map<string, string>>(new Map());
 
   const rawRows = useMemo(() => {
     if (tab === "excel") return excelRawRows;
@@ -286,14 +360,27 @@ export function BulkImportStudentsModal({
         classes,
         defaultClassId,
         existingUsernames,
+        existingNameClassKeys,
         usernameOverrides,
       ),
-    [rawRows, classes, defaultClassId, existingUsernames, usernameOverrides],
+    [
+      rawRows,
+      classes,
+      defaultClassId,
+      existingUsernames,
+      existingNameClassKeys,
+      usernameOverrides,
+    ],
   );
 
   const validRows = previewRows.filter((r) => r.status === "valid");
   const dupCount = previewRows.filter((r) => r.status === "duplicate").length;
   const errCount = previewRows.filter((r) => r.status === "error").length;
+  const existingNameConflictRows = validRows.filter(
+    (r) => r.hasExistingNameConflict,
+  );
+  const requiresDuplicateNameConfirm =
+    existingNameConflictRows.length > 0 || serverDuplicateMatches.length > 0;
 
   useModalBehavior(open, handleResetAndClose, submitting);
 
@@ -319,6 +406,9 @@ export function BulkImportStudentsModal({
     setError(null);
     setImportResult(null);
     setUsernameOverrides({});
+    setConfirmDuplicateNames(false);
+    setServerDuplicateMatches([]);
+    requestKeyRef.current = createBulkRequestKey();
     try {
       const XLSX = await import("xlsx");
       const buffer = await file.arrayBuffer();
@@ -348,7 +438,26 @@ export function BulkImportStudentsModal({
   }
 
   async function handleSubmit() {
-    if (validRows.length === 0) return;
+    if (submittingRef.current || validRows.length === 0) return;
+    if (requiresDuplicateNameConfirm && !confirmDuplicateNames) {
+      setError(
+        "Vui lòng tick xác nhận tạo thêm học sinh trùng họ tên trong cùng lớp (hoặc kiểm tra tránh nhập đúp file Excel cũ).",
+      );
+      return;
+    }
+
+    if (!requestKeyRef.current) {
+      requestKeyRef.current = createBulkRequestKey();
+    }
+    const clientRequestKey = requestKeyRef.current;
+
+    const pwMap = new Map<string, string>();
+    for (const r of validRows) {
+      pwMap.set(r.username.trim().toLowerCase(), r.password);
+    }
+    submittedPasswordsByUsernameRef.current = pwMap;
+
+    submittingRef.current = true;
     setSubmitting(true);
     setError(null);
     try {
@@ -356,6 +465,8 @@ export function BulkImportStudentsModal({
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
+          clientRequestKey,
+          allowDuplicateNames: confirmDuplicateNames,
           defaultClassId: defaultClassId || null,
           rows: validRows.map((r) => ({
             fullName: r.fullName,
@@ -367,25 +478,59 @@ export function BulkImportStudentsModal({
         }),
       });
       const data = (await res.json()) as {
-        created?: CreatedAccountItem[];
+        created?: Array<Omit<CreatedAccountItem, "password"> & { password?: string }>;
         failed?: Array<{ index: number; username: string; reason: string }>;
+        deduplicated?: boolean;
+        code?: string;
+        duplicateMatches?: Array<{
+          index: number;
+          fullName: string;
+          className: string;
+          existingCount: number;
+        }>;
         error?: string;
       };
       if (!res.ok) {
+        if (
+          res.status === 409 &&
+          data.code === "DUPLICATE_STUDENT_NAMES" &&
+          Array.isArray(data.duplicateMatches)
+        ) {
+          setServerDuplicateMatches(data.duplicateMatches);
+          setConfirmDuplicateNames(false);
+          requestKeyRef.current = createBulkRequestKey();
+        }
         setError(data.error || "Không thể nhập danh sách học sinh.");
         return;
       }
-      const createdList = data.created ?? [];
+
+      const hydratedCreated: CreatedAccountItem[] = (data.created ?? []).map(
+        (item) => ({
+          ...item,
+          password:
+            item.password ??
+            submittedPasswordsByUsernameRef.current.get(
+              item.username.trim().toLowerCase(),
+            ) ??
+            "",
+        }),
+      );
+      setServerDuplicateMatches([]);
       setImportResult({
-        created: createdList,
+        created: hydratedCreated,
         failed: data.failed ?? [],
+        deduplicated: Boolean(data.deduplicated),
       });
-      if (createdList.length > 0) {
-        onImported(createdList);
+      if (hydratedCreated.length > 0 && !data.deduplicated) {
+        onImported(hydratedCreated);
       }
+      requestKeyRef.current = "";
     } catch {
-      setError("Lỗi mạng khi tạo tài khoản hàng loạt.");
+      setError(
+        "Lỗi mạng khi tạo tài khoản hàng loạt. Bạn có thể bấm thử lại mà không lo tạo trùng tài khoản.",
+      );
     } finally {
+      submittingRef.current = false;
       setSubmitting(false);
     }
   }
@@ -422,12 +567,17 @@ export function BulkImportStudentsModal({
     setExcelFileName("");
     setPasteText("");
     setUsernameOverrides({});
+    setConfirmDuplicateNames(false);
+    setServerDuplicateMatches([]);
     setError(null);
     setImportResult(null);
+    requestKeyRef.current = "";
+    submittedPasswordsByUsernameRef.current = new Map();
     onClose();
   }
 
   function handleUsernameChange(rowIndex: number, value: string) {
+    requestKeyRef.current = createBulkRequestKey();
     setUsernameOverrides((prev) => ({
       ...prev,
       [rowIndex]: value,
@@ -476,6 +626,9 @@ export function BulkImportStudentsModal({
                   setTab("excel");
                   setImportResult(null);
                   setUsernameOverrides({});
+                  setConfirmDuplicateNames(false);
+                  setServerDuplicateMatches([]);
+                  requestKeyRef.current = createBulkRequestKey();
                 }}
                 className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-2 text-xs font-medium transition-colors ${
                   tab === "excel"
@@ -492,6 +645,9 @@ export function BulkImportStudentsModal({
                   setTab("paste");
                   setImportResult(null);
                   setUsernameOverrides({});
+                  setConfirmDuplicateNames(false);
+                  setServerDuplicateMatches([]);
+                  requestKeyRef.current = createBulkRequestKey();
                 }}
                 className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-2 text-xs font-medium transition-colors ${
                   tab === "paste"
@@ -517,6 +673,9 @@ export function BulkImportStudentsModal({
                 onChange={(e) => {
                   setDefaultClassId(e.target.value);
                   setUsernameOverrides({});
+                  setConfirmDuplicateNames(false);
+                  setServerDuplicateMatches([]);
+                  requestKeyRef.current = createBulkRequestKey();
                 }}
                 className="rounded-lg border border-border bg-card px-2.5 py-1.5 text-xs text-foreground"
               >
@@ -585,6 +744,9 @@ export function BulkImportStudentsModal({
                   setPasteText(e.target.value);
                   setImportResult(null);
                   setUsernameOverrides({});
+                  setConfirmDuplicateNames(false);
+                  setServerDuplicateMatches([]);
+                  requestKeyRef.current = createBulkRequestKey();
                 }}
                 placeholder={
                   "Nguyễn Văn Vinh\t\tMatKhau123\tToán 12N\nĐặng Minh Đức\t\tMatKhau456"
@@ -598,6 +760,56 @@ export function BulkImportStudentsModal({
             <div className="flex items-center gap-2 rounded-lg border border-destructive/30 bg-destructive-soft px-3 py-2 text-xs text-destructive">
               <AlertCircle className="h-4 w-4 shrink-0" aria-hidden="true" />
               <span>{error}</span>
+            </div>
+          )}
+
+          {/* Warning when uploaded/pasted students match existing (full_name, class_id) in DB */}
+          {!importResult && requiresDuplicateNameConfirm && (
+            <div className="space-y-2 rounded-xl border border-warning/40 bg-warning-soft p-3.5 text-xs text-warning">
+              <div className="flex items-start gap-2">
+                <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
+                <div className="space-y-1">
+                  <p className="font-semibold">
+                    Phát hiện{" "}
+                    {Math.max(
+                      existingNameConflictRows.length,
+                      serverDuplicateMatches.length,
+                    )}{" "}
+                    học sinh trùng họ tên trong cùng lớp với tài khoản đã có trên hệ thống.
+                  </p>
+                  <p className="text-foreground/80">
+                    Hãy kiểm tra kỹ để tránh nhập đúp file Excel cũ (gây gắn hậu tố số{" "}
+                    <span className="font-mono">2</span> nhân đôi lớp). Nếu lớp thật sự có học sinh trùng họ tên, hãy tick xác nhận bên dưới:
+                  </p>
+                  {serverDuplicateMatches.length > 0 && (
+                    <ul className="max-h-20 list-disc space-y-0.5 overflow-y-auto pl-4 text-foreground/80">
+                      {serverDuplicateMatches.slice(0, 8).map((m) => (
+                        <li key={`${m.index}-${m.fullName}`}>
+                          Dòng {m.index}: {m.fullName} ({m.className})
+                        </li>
+                      ))}
+                      {serverDuplicateMatches.length > 8 && (
+                        <li>... và {serverDuplicateMatches.length - 8} dòng khác</li>
+                      )}
+                    </ul>
+                  )}
+                </div>
+              </div>
+              <label className="flex cursor-pointer items-center gap-2 pt-1 font-medium text-foreground">
+                <input
+                  type="checkbox"
+                  checked={confirmDuplicateNames}
+                  onChange={(e) => {
+                    setConfirmDuplicateNames(e.target.checked);
+                    requestKeyRef.current = createBulkRequestKey();
+                    setError(null);
+                  }}
+                  className="h-4 w-4 rounded border-border accent-primary"
+                />
+                <span>
+                  Tôi xác nhận đây là học sinh mới trùng họ tên và muốn tiếp tục tạo tài khoản.
+                </span>
+              </label>
             </div>
           )}
 
@@ -738,7 +950,11 @@ export function BulkImportStudentsModal({
           {!importResult && (
             <button
               type="button"
-              disabled={submitting || validRows.length === 0}
+              disabled={
+                submitting ||
+                validRows.length === 0 ||
+                (requiresDuplicateNameConfirm && !confirmDuplicateNames)
+              }
               onClick={handleSubmit}
               className="inline-flex items-center gap-2 rounded-lg bg-primary px-4 py-2 text-sm font-medium text-on-primary transition-colors hover:bg-primary-hover disabled:opacity-60"
             >

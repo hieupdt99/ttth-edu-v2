@@ -38,6 +38,28 @@ import {
 
 const MAX_FILE_PICKER_PAUSE_MS = 120_000;
 const AUTO_SUBMIT_UPLOAD_WAIT_MS = 45_000;
+const IDEMPOTENCY_KEY_REGEX = /^[A-Za-z0-9_-]{8,128}$/;
+
+function generateIdempotencyKey(): string {
+  if (
+    typeof crypto !== "undefined" &&
+    typeof crypto.randomUUID === "function"
+  ) {
+    return crypto.randomUUID();
+  }
+  const bytes = new Uint8Array(16);
+  if (typeof crypto !== "undefined" && typeof crypto.getRandomValues === "function") {
+    crypto.getRandomValues(bytes);
+  } else {
+    for (let i = 0; i < bytes.length; i += 1) {
+      bytes[i] = Math.floor(Math.random() * 256);
+    }
+  }
+  bytes[6] = (bytes[6] & 0x0f) | 0x40;
+  bytes[8] = (bytes[8] & 0x3f) | 0x80;
+  const hex = Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("");
+  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
+}
 
 interface ExamRoomClientProps {
   examId: string;
@@ -223,7 +245,7 @@ export function ExamRoomClient({ examId }: ExamRoomClientProps) {
         let restoredSwitches = 0;
         let restoredAway = 0;
         let restoredLogs: FocusLogItem[] = [];
-        let restoredIdempotencyKey = crypto.randomUUID();
+        let restoredIdempotencyKey = generateIdempotencyKey();
         const requiredPrefix = `${examId}/${payload.student.id}/`;
         const pathsToSign: string[] = [];
 
@@ -239,7 +261,7 @@ export function ExamRoomClient({ examId }: ExamRoomClientProps) {
             if (attemptMatches) {
               if (
                 typeof parsed.idempotencyKey === "string" &&
-                parsed.idempotencyKey.trim().length >= 8
+                IDEMPOTENCY_KEY_REGEX.test(parsed.idempotencyKey.trim())
               ) {
                 restoredIdempotencyKey = parsed.idempotencyKey.trim();
               }
@@ -555,6 +577,10 @@ export function ExamRoomClient({ examId }: ExamRoomClientProps) {
         });
       }
 
+      if (!IDEMPOTENCY_KEY_REGEX.test(idempotencyKeyRef.current)) {
+        idempotencyKeyRef.current = generateIdempotencyKey();
+      }
+
       try {
         const res = await fetch(`/api/student/exams/${examId}/submit`, {
           method: "POST",
@@ -563,7 +589,7 @@ export function ExamRoomClient({ examId }: ExamRoomClientProps) {
             answers: answersRef.current,
             essayImages: uploadedImagesPayload,
             startedAt: startedAtRef.current,
-            idempotencyKey: idempotencyKeyRef.current || undefined,
+            idempotencyKey: idempotencyKeyRef.current,
             tabSwitchCount: tabSwitchCountRef.current,
             totalAwaySeconds: totalAwaySecondsRef.current,
             focusLogs: focusLogsRef.current,

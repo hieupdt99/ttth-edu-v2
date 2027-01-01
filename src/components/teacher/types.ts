@@ -166,6 +166,7 @@ export interface SubmissionDetailPayload {
     started_at: string;
     submitted_at: string;
     graded_at: string | null;
+    updated_at: string;
     student: {
       id: string;
       full_name: string;

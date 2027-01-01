@@ -66,6 +66,27 @@ function slugifyFilename(title: string): string {
   return normalized || "de-thi-pdf";
 }
 
+function createClientRequestKey(): string {
+  if (
+    typeof crypto !== "undefined" &&
+    typeof crypto.randomUUID === "function"
+  ) {
+    return crypto.randomUUID();
+  }
+  const bytes = new Uint8Array(16);
+  if (typeof crypto !== "undefined" && typeof crypto.getRandomValues === "function") {
+    crypto.getRandomValues(bytes);
+  } else {
+    for (let i = 0; i < bytes.length; i += 1) {
+      bytes[i] = Math.floor(Math.random() * 256);
+    }
+  }
+  bytes[6] = (bytes[6] & 0x0f) | 0x40;
+  bytes[8] = (bytes[8] & 0x3f) | 0x80;
+  const hex = Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("");
+  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
+}
+
 function revokePages(pages: RenderedPdfPage[]) {
   for (const page of pages) {
     try {
@@ -95,6 +116,8 @@ export function UploadAndDraftsTab({
   const abortControllerRef = useRef<AbortController | null>(null);
   const pendingPdfPagesRef = useRef<RenderedPdfPage[]>([]);
   const transferredToSessionRef = useRef(false);
+  const draftRequestKeyRef = useRef<string>("");
+  const submittingRef = useRef(false);
 
   const [uploadMode, setUploadMode] = useState<UploadMode>("tex");
   const [deleteTarget, setDeleteTarget] = useState<ExamSummary | null>(null);
@@ -192,6 +215,7 @@ export function UploadAndDraftsTab({
     try {
       const raw = await file.text();
       const result = parseTexExam(raw);
+      draftRequestKeyRef.current = createClientRequestKey();
       setSourceFilename(file.name);
       setRawTexSource(raw);
       setParsed(result);
@@ -215,6 +239,7 @@ export function UploadAndDraftsTab({
     setParsed(null);
     setRawTexSource("");
     setSourceFilename("");
+    draftRequestKeyRef.current = "";
     resetPdfDocument();
 
     setLoadingPdf(true);
@@ -392,6 +417,7 @@ export function UploadAndDraftsTab({
         mergeExtractedPdfPages(extractedResults);
       const parsedExam = parseTexExam(mergedTex);
 
+      draftRequestKeyRef.current = createClientRequestKey();
       setSourceFilename(pdfFilename);
       setRawTexSource(mergedTex);
       setParsed(parsedExam);
@@ -471,6 +497,7 @@ export function UploadAndDraftsTab({
 
   async function handleCreateDraft(e: React.FormEvent) {
     e.preventDefault();
+    if (submittingRef.current) return;
     if (!parsed || parsed.questions.length === 0) {
       setError("Vui lòng chọn file .tex hoặc trích xuất .pdf có ít nhất 1 câu hỏi hợp lệ.");
       return;
@@ -480,6 +507,13 @@ export function UploadAndDraftsTab({
       return;
     }
 
+    // Giữ ổn định clientRequestKey cho cùng 1 bản đề nháp để retry/bấm lại không tạo bản sao
+    if (!draftRequestKeyRef.current) {
+      draftRequestKeyRef.current = createClientRequestKey();
+    }
+    const clientRequestKey = draftRequestKeyRef.current;
+
+    submittingRef.current = true;
     setSaving(true);
     setError(null);
     setNotice(null);
@@ -629,6 +663,7 @@ export function UploadAndDraftsTab({
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
+          clientRequestKey,
           title: title.trim(),
           sourceFilename: sourceFilename || null,
           grade,
@@ -652,6 +687,7 @@ export function UploadAndDraftsTab({
       });
       const data = (await res.json()) as {
         exam?: { id: string };
+        deduplicated?: boolean;
         error?: string;
       };
       if (!res.ok || !data.exam) {
@@ -678,6 +714,7 @@ export function UploadAndDraftsTab({
         setPendingPdfPagesCount(0);
       }
 
+      draftRequestKeyRef.current = "";
       setParsed(null);
       setSourceFilename("");
       setRawTexSource("");
@@ -687,6 +724,7 @@ export function UploadAndDraftsTab({
     } catch {
       setError("Lỗi mạng khi lưu đề thi.");
     } finally {
+      submittingRef.current = false;
       setSaving(false);
       setProgressText("");
       setProgressRatio(null);

@@ -259,10 +259,11 @@ export async function GET(request: Request) {
   });
 }
 
+const CLIENT_REQUEST_KEY_REGEX = /^[A-Za-z0-9_-]{8,128}$/;
+
 function normalizeQuestionPayload(
   q: QuestionInput,
   fallbackIndex: number,
-  examId: string,
 ) {
   const partType: QuestionPartType = VALID_PARTS.has(
     q.partType as QuestionPartType,
@@ -314,7 +315,6 @@ function normalizeQuestionPayload(
   const steps = normalizeSolutionSteps(q.solutionSteps);
 
   return {
-    exam_id: examId,
     order_index:
       typeof q.orderIndex === "number" && Number.isFinite(q.orderIndex)
         ? q.orderIndex
@@ -361,6 +361,7 @@ export async function POST(request: Request) {
     answerVisibilityAfterAttempts?: unknown;
     scoringConfig?: ScoringConfig;
     questions?: QuestionInput[];
+    clientRequestKey?: unknown;
   };
   try {
     body = (await request.json()) as typeof body;
@@ -369,6 +370,28 @@ export async function POST(request: Request) {
       { error: "Dữ liệu đề thi không hợp lệ." },
       { status: 400 },
     );
+  }
+
+  let clientRequestKey: string | null = null;
+  if (
+    body.clientRequestKey !== undefined &&
+    body.clientRequestKey !== null &&
+    body.clientRequestKey !== ""
+  ) {
+    if (typeof body.clientRequestKey !== "string") {
+      return NextResponse.json(
+        { error: "Mã chống tạo trùng đề thi không hợp lệ." },
+        { status: 400 },
+      );
+    }
+    const trimmedKey = body.clientRequestKey.trim();
+    if (!CLIENT_REQUEST_KEY_REGEX.test(trimmedKey)) {
+      return NextResponse.json(
+        { error: "Mã chống tạo trùng đề thi không đúng định dạng." },
+        { status: 400 },
+      );
+    }
+    clientRequestKey = trimmedKey;
   }
 
   const title = typeof body.title === "string" ? body.title.trim() : "";
@@ -501,51 +524,111 @@ export async function POST(request: Request) {
   };
 
   const admin = createAdminClient();
-  const { data: exam, error: examError } = await admin
-    .from("mock_exams")
-    .insert({
-      title,
-      source_filename:
-        typeof body.sourceFilename === "string" && body.sourceFilename.trim()
-          ? body.sourceFilename.trim()
-          : null,
-      grade: gradeNum,
-      duration_minutes: Math.round(durationMinutes),
-      status,
-      max_attempts: maxAttempts,
-      open_at: openAt,
-      close_at: closeAt,
-      enable_proctoring: Boolean(body.enableProctoring),
-      max_tab_switches: maxTabSwitches,
-      answer_visibility_mode: answerVisibilityMode,
-      answer_visibility_after_attempts: answerVisibilityAfterAttempts,
-      scoring_config: scoringConfig as unknown as NonNullable<Json>,
-      created_by: auth.user.id,
-      published_at: status === "published" ? new Date().toISOString() : null,
-    })
-    .select("*")
-    .single();
+  const normalizedQuestions = questionsInput.map((q, idx) =>
+    normalizeQuestionPayload(q, idx),
+  );
 
-  if (examError || !exam) {
+  const examPayload = {
+    title,
+    source_filename:
+      typeof body.sourceFilename === "string" && body.sourceFilename.trim()
+        ? body.sourceFilename.trim()
+        : null,
+    grade: gradeNum,
+    duration_minutes: Math.round(durationMinutes),
+    status,
+    max_attempts: maxAttempts,
+    open_at: openAt,
+    close_at: closeAt,
+    enable_proctoring: Boolean(body.enableProctoring),
+    max_tab_switches: maxTabSwitches,
+    answer_visibility_mode: answerVisibilityMode,
+    answer_visibility_after_attempts: answerVisibilityAfterAttempts,
+    scoring_config: scoringConfig,
+    created_by: auth.user.id,
+    published_at: status === "published" ? new Date().toISOString() : null,
+  };
+
+  const { data: rpcRows, error: rpcError } = await admin.rpc(
+    "create_exam_with_questions_atomic",
+    {
+      p_exam: examPayload as unknown as NonNullable<Json>,
+      p_questions: normalizedQuestions as unknown as NonNullable<Json>,
+      p_client_request_key: clientRequestKey,
+    },
+  );
+
+  if (rpcError) {
+    const code = rpcError.code ?? "";
+    const msg = rpcError.message ?? "";
+
+    if (code === "P0015" || msg.includes("INVALID_EXAM_SCHEDULE")) {
+      return NextResponse.json(
+        { error: "Thời gian đóng đề phải sau thời gian mở đề." },
+        { status: 400 },
+      );
+    }
+    if (code === "P0016" || msg.includes("INVALID_ANSWER_VISIBILITY")) {
+      return NextResponse.json(
+        {
+          error:
+            "Vui lòng nhập số lượt hoàn thành tối thiểu (số nguyên ≥ 1) khi chọn mở đáp án sau n lượt.",
+        },
+        { status: 400 },
+      );
+    }
+    if (
+      code === "P0017" ||
+      code === "P0020" ||
+      msg.includes("INVALID_EXAM_PAYLOAD") ||
+      msg.includes("INVALID_EXAM_TITLE") ||
+      msg.includes("INVALID_QUESTIONS_PAYLOAD")
+    ) {
+      return NextResponse.json(
+        { error: "Dữ liệu đề thi hoặc câu hỏi không hợp lệ." },
+        { status: 400 },
+      );
+    }
+    if (code === "23505" && clientRequestKey) {
+      const { data: existingExam } = await admin
+        .from("mock_exams")
+        .select("id, title, status, grade, created_at")
+        .eq("client_request_key", clientRequestKey)
+        .maybeSingle();
+
+      if (existingExam) {
+        return NextResponse.json(
+          { exam: existingExam, deduplicated: true },
+          { status: 200 },
+        );
+      }
+    }
+
+    console.error("[exams/create] create_exam_with_questions_atomic error:", rpcError);
     return NextResponse.json(
       { error: "Không thể lưu đề thi mới." },
       { status: 500 },
     );
   }
 
-  if (questionsInput.length > 0) {
-    const rows = questionsInput.map((q, idx) =>
-      normalizeQuestionPayload(q, idx, exam.id),
+  const saved = Array.isArray(rpcRows) ? rpcRows[0] : null;
+  if (!saved?.id) {
+    return NextResponse.json(
+      { error: "Không thể lưu đề thi mới." },
+      { status: 500 },
     );
-    const { error: qError } = await admin.from("exam_questions").insert(rows);
-    if (qError) {
-      await admin.from("mock_exams").delete().eq("id", exam.id);
-      return NextResponse.json(
-        { error: "Không thể lưu danh sách câu hỏi cho đề thi." },
-        { status: 500 },
-      );
-    }
   }
 
-  return NextResponse.json({ exam }, { status: 201 });
+  const exam = {
+    id: saved.id,
+    title: saved.title,
+    status: saved.status,
+    grade: saved.grade,
+    created_at: saved.created_at,
+  };
+
+  return NextResponse.json(
+    { exam, deduplicated: Boolean(saved.deduplicated) },
+    { status: saved.deduplicated ? 200 : 201 },
+  );
 }

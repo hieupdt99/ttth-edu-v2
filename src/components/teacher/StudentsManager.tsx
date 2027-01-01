@@ -128,6 +128,19 @@ export function StudentsManager() {
     [students],
   );
 
+  const existingNameClassKeys = useMemo(
+    () =>
+      new Set(
+        students
+          .map((s) => {
+            const name = s.full_name.trim().toLowerCase();
+            return name ? `${name}::${s.class_id ?? ""}` : "";
+          })
+          .filter(Boolean),
+      ),
+    [students],
+  );
+
   const filteredStudents = useMemo(() => {
     const q = search.trim().toLowerCase();
     return students.filter((s) => {
@@ -1109,6 +1122,7 @@ export function StudentsManager() {
         open={bulkOpen}
         classes={classes}
         existingUsernames={existingUsernames}
+        existingNameClassKeys={existingNameClassKeys}
         onClose={() => setBulkOpen(false)}
         onImported={(createdItems) => {
           const addedStudents: StudentWithClass[] = createdItems.map((item) => ({
