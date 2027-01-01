@@ -5,10 +5,46 @@ import { createAdminClient } from "@/lib/supabase/admin";
 export const dynamic = "force-dynamic";
 
 const ONE_GB_BYTES = 1024 * 1024 * 1024;
-const DEFAULT_ORPHAN_MIN_AGE_MINUTES = 30;
-const MIN_ORPHAN_AGE_MINUTES = 15;
-const MAX_ORPHAN_AGE_MINUTES = 10_080; // 7 days
+const DEFAULT_ORPHAN_MIN_AGE_MINUTES = 1440; // 24 giờ
+const MIN_ORPHAN_AGE_MINUTES = 1440; // Tuyệt đối bảo vệ tệp mới tải lên trong 24 giờ gần nhất
+const MAX_ORPHAN_AGE_MINUTES = 10_080; // 7 ngày
 const ORPHAN_BATCH_LIMIT = 500;
+const GRADED_BATCH_SIZE = 80;
+const MAX_GRADED_BATCHES_PER_REQUEST = 5;
+
+async function removeStoragePathsWithRetry(
+  admin: ReturnType<typeof createAdminClient>,
+  paths: string[],
+): Promise<{ failedCount: number }> {
+  const cleanPaths = paths.filter((p) => typeof p === "string" && p.length > 0);
+  if (cleanPaths.length === 0) return { failedCount: 0 };
+
+  let failedCount = 0;
+  for (let i = 0; i < cleanPaths.length; i += 100) {
+    const chunk = cleanPaths.slice(i, i + 100);
+    let removeError = (
+      await admin.storage.from("essay-submissions").remove(chunk)
+    ).error;
+
+    if (removeError) {
+      // Retry 1 lần sau 500ms nếu gặp lỗi mạng tạm thời
+      await new Promise((resolve) => setTimeout(resolve, 500));
+      removeError = (
+        await admin.storage.from("essay-submissions").remove(chunk)
+      ).error;
+    }
+
+    if (removeError) {
+      console.error(
+        "[storage/cleanup] Failed to remove storage chunk after DB commit:",
+        { count: chunk.length, error: removeError },
+      );
+      failedCount += chunk.length;
+    }
+  }
+
+  return { failedCount };
+}
 
 export async function GET() {
   const auth = await requireTeacher();
@@ -16,40 +52,41 @@ export async function GET() {
 
   const admin = createAdminClient();
   const [
-    { data: images },
-    { data: gradedSubs },
+    { data: dbStatsRows, error: dbStatsError },
     { data: overviewRows, error: overviewError },
   ] = await Promise.all([
-    admin.from("essay_images").select("submission_id, file_size_bytes"),
-    admin
-      .from("exam_submissions")
-      .select("id")
-      .eq("status", "graded")
-      .eq("essay_images_cleaned", false),
+    admin.rpc("get_essay_db_storage_stats"),
     admin.rpc("get_essay_storage_overview", {
       p_min_age_minutes: DEFAULT_ORPHAN_MIN_AGE_MINUTES,
     }),
   ]);
 
+  if (dbStatsError) {
+    console.error(
+      "[storage/cleanup] get_essay_db_storage_stats error:",
+      dbStatsError,
+    );
+    return NextResponse.json(
+      { error: "Không thể thống kê dung lượng ảnh tự luận." },
+      { status: 500 },
+    );
+  }
+
   if (overviewError) {
-    console.error("[storage/cleanup] get_essay_storage_overview error:", overviewError);
+    console.error(
+      "[storage/cleanup] get_essay_storage_overview error:",
+      overviewError,
+    );
   }
 
-  const gradedSet = new Set((gradedSubs ?? []).map((s) => s.id));
-  const gradedSubsWithImages = new Set<string>();
-  let dbUsedBytes = 0;
-  let gradedBytes = 0;
-  let gradedImageCount = 0;
-
-  for (const img of images ?? []) {
-    const size = img.file_size_bytes ?? 0;
-    dbUsedBytes += size;
-    if (gradedSet.has(img.submission_id)) {
-      gradedSubsWithImages.add(img.submission_id);
-      gradedBytes += size;
-      gradedImageCount += 1;
-    }
-  }
+  const dbStats = Array.isArray(dbStatsRows) ? dbStatsRows[0] : null;
+  const dbUsedBytes = Number(dbStats?.db_used_bytes ?? 0);
+  const imageCount = Number(dbStats?.image_count ?? 0);
+  const gradedBytes = Number(dbStats?.graded_bytes ?? 0);
+  const gradedImageCount = Number(dbStats?.graded_image_count ?? 0);
+  const gradedSubmissionsWithImagesCount = Number(
+    dbStats?.graded_submissions_with_images_count ?? 0,
+  );
 
   const overview = Array.isArray(overviewRows) ? overviewRows[0] : null;
   const storageObjectCount = Number(overview?.total_storage_objects ?? 0);
@@ -63,10 +100,10 @@ export async function GET() {
   return NextResponse.json({
     usedBytes,
     limitBytes: ONE_GB_BYTES,
-    imageCount: (images ?? []).length,
+    imageCount,
     gradedImageCount,
     gradedBytes,
-    gradedSubmissionsWithImagesCount: gradedSubsWithImages.size,
+    gradedSubmissionsWithImagesCount,
     storageObjectCount,
     storageUsedBytes,
     orphanImageCount,
@@ -130,7 +167,10 @@ export async function POST(request: Request) {
     );
 
     if (orphanError) {
-      console.error("[storage/cleanup] list_orphan_essay_objects error:", orphanError);
+      console.error(
+        "[storage/cleanup] list_orphan_essay_objects error:",
+        orphanError,
+      );
       return NextResponse.json(
         { error: "Không thể kiểm kê tệp ảnh mồ côi trên Supabase Storage." },
         { status: 500 },
@@ -209,119 +249,98 @@ export async function POST(request: Request) {
     });
   }
 
+  // Chế độ dọn ảnh bài đã chấm (days | all_graded):
+  // Mỗi lô thực hiện nguyên tử DB RPC (có advisory lock chống chạy song song) TRƯỚC,
+  // sau đó mới xóa file vật lý tương ứng trên Supabase Storage (<= 100 file/lô).
   const olderThanDays =
     typeof body.olderThanDays === "number" && Number.isFinite(body.olderThanDays)
       ? Math.max(0, Math.floor(body.olderThanDays))
       : 30;
 
-  const { data: candidates, error: candError } = await admin
-    .from("exam_submissions")
-    .select("id, graded_at, submitted_at")
-    .eq("status", "graded")
-    .eq("essay_images_cleaned", false);
+  let totalDeletedImages = 0;
+  let totalFreedBytes = 0;
+  let totalCleanedSubmissions = 0;
+  let totalStorageRemoveFailed = 0;
+  let hasMore = false;
 
-  if (candError) {
-    return NextResponse.json(
-      { error: "Không thể truy vấn bài nộp đã chấm." },
-      { status: 500 },
+  for (let batchIdx = 0; batchIdx < MAX_GRADED_BATCHES_PER_REQUEST; batchIdx += 1) {
+    const { data: batchRows, error: batchError } = await admin.rpc(
+      "cleanup_graded_essay_batch",
+      {
+        p_mode: mode,
+        p_older_than_days: olderThanDays,
+        p_batch_limit: GRADED_BATCH_SIZE,
+      },
     );
-  }
 
-  const cutoffMs = Date.now() - olderThanDays * 24 * 60 * 60 * 1000;
-  const targetSubIds = (candidates ?? [])
-    .filter((sub) => {
-      if (mode === "all_graded") return true;
-      const ts = sub.graded_at ?? sub.submitted_at;
-      const timeMs = new Date(ts).getTime();
-      return Number.isFinite(timeMs) && timeMs <= cutoffMs;
-    })
-    .map((sub) => sub.id);
+    if (batchError) {
+      if (
+        batchError.code === "P0005" ||
+        batchError.message?.includes("CLEANUP_IN_PROGRESS")
+      ) {
+        if (totalDeletedImages > 0) {
+          hasMore = true;
+          break;
+        }
+        return NextResponse.json(
+          {
+            error:
+              "Đang có một tiến trình dọn ảnh khác chạy. Vui lòng thử lại sau giây lát.",
+          },
+          { status: 409 },
+        );
+      }
 
-  if (targetSubIds.length === 0) {
-    return NextResponse.json({
-      deletedImages: 0,
-      freedBytes: 0,
-      cleanedSubmissions: 0,
-    });
-  }
+      console.error(
+        "[storage/cleanup] cleanup_graded_essay_batch error:",
+        batchError,
+      );
+      return NextResponse.json(
+        {
+          error: "Không thể dọn dữ liệu ảnh tự luận trong cơ sở dữ liệu.",
+          deletedImages: totalDeletedImages,
+          freedBytes: totalFreedBytes,
+          cleanedSubmissions: totalCleanedSubmissions,
+        },
+        { status: 500 },
+      );
+    }
 
-  const { data: images, error: imgError } = await admin
-    .from("essay_images")
-    .select("id, submission_id, storage_path, file_size_bytes")
-    .in("submission_id", targetSubIds);
+    const batch = Array.isArray(batchRows) ? batchRows[0] : null;
+    const deletedCount = Number(batch?.deleted_images ?? 0);
+    if (deletedCount === 0) {
+      hasMore = false;
+      break;
+    }
 
-  if (imgError) {
-    return NextResponse.json(
-      { error: "Không thể tải danh sách ảnh tự luận cần dọn." },
-      { status: 500 },
+    const batchPaths = Array.isArray(batch?.storage_paths)
+      ? batch.storage_paths
+      : [];
+    const { failedCount } = await removeStoragePathsWithRetry(
+      admin,
+      batchPaths,
     );
-  }
 
-  const rows = images ?? [];
-  if (rows.length === 0) {
-    return NextResponse.json({
-      deletedImages: 0,
-      freedBytes: 0,
-      cleanedSubmissions: 0,
-    });
-  }
+    totalDeletedImages += deletedCount;
+    totalFreedBytes += Number(batch?.freed_bytes ?? 0);
+    totalCleanedSubmissions += Number(batch?.cleaned_submissions ?? 0);
+    totalStorageRemoveFailed += failedCount;
+    hasMore = Boolean(batch?.has_more);
 
-  const cleanedSubIds = Array.from(new Set(rows.map((r) => r.submission_id)));
-  const paths = rows.map((r) => r.storage_path).filter(Boolean);
-  let freedBytes = 0;
-  for (const r of rows) {
-    freedBytes += r.file_size_bytes ?? 0;
-  }
-
-  // Delete actual files from essay-submissions bucket in chunks of 100
-  for (let i = 0; i < paths.length; i += 100) {
-    const chunk = paths.slice(i, i + 100);
-    const { error: removeError } = await admin.storage
-      .from("essay-submissions")
-      .remove(chunk);
-    if (removeError) {
-      return NextResponse.json(
-        { error: "Lỗi khi xóa file ảnh trên Supabase Storage." },
-        { status: 500 },
-      );
-    }
-  }
-
-  // Delete essay_images metadata rows in chunks
-  const imageIds = rows.map((r) => r.id);
-  for (let i = 0; i < imageIds.length; i += 200) {
-    const chunk = imageIds.slice(i, i + 200);
-    const { error: delRowError } = await admin
-      .from("essay_images")
-      .delete()
-      .in("id", chunk);
-    if (delRowError) {
-      return NextResponse.json(
-        { error: "Đã xóa file nhưng lỗi khi cập nhật bảng essay_images." },
-        { status: 500 },
-      );
-    }
-  }
-
-  // Mark cleaned submissions while preserving 100% of scores, grades, and feedback
-  for (let i = 0; i < cleanedSubIds.length; i += 200) {
-    const chunk = cleanedSubIds.slice(i, i + 200);
-    const { error: markError } = await admin
-      .from("exam_submissions")
-      .update({ essay_images_cleaned: true })
-      .in("id", chunk);
-    if (markError) {
-      return NextResponse.json(
-        { error: "Không thể cập nhật trạng thái dọn ảnh của bài nộp." },
-        { status: 500 },
-      );
-    }
+    if (!hasMore) break;
   }
 
   return NextResponse.json({
     mode,
-    deletedImages: rows.length,
-    freedBytes,
-    cleanedSubmissions: cleanedSubIds.length,
+    deletedImages: totalDeletedImages,
+    freedBytes: totalFreedBytes,
+    cleanedSubmissions: totalCleanedSubmissions,
+    hasMore,
+    ...(totalStorageRemoveFailed > 0
+      ? {
+          storageRemoveFailedCount: totalStorageRemoveFailed,
+          warning: `Đã cập nhật DB nhưng có ${totalStorageRemoveFailed} tệp trên Storage gặp lỗi mạng tạm thời; các tệp này có thể dọn lại ở mục Tệp ảnh mồ côi.`,
+        }
+      : {}),
   });
 }

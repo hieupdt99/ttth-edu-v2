@@ -44,6 +44,7 @@ export function StorageCleanupModal({
     freedBytes: number;
     cleanedSubmissions: number;
     hasMore?: boolean;
+    warning?: string;
   } | null>(null);
 
   async function fetchStats() {
@@ -108,6 +109,7 @@ export function StorageCleanupModal({
         freedBytes?: number;
         cleanedSubmissions?: number;
         hasMore?: boolean;
+        warning?: string;
         error?: string;
       };
       if (!res.ok) {
@@ -120,6 +122,7 @@ export function StorageCleanupModal({
         freedBytes: data.freedBytes ?? 0,
         cleanedSubmissions: data.cleanedSubmissions ?? 0,
         hasMore: Boolean(data.hasMore),
+        warning: data.warning,
       });
       await fetchStats();
       onCleaned?.();
@@ -238,9 +241,9 @@ export function StorageCleanupModal({
                 Chỉ xóa tệp nằm trên Supabase Storage <strong>không gắn bài nộp nào</strong>,
                 không thuộc phiên đang thi và đã cũ hơn{" "}
                 <strong className="font-mono tabular-nums">
-                  {stats?.orphanMinAgeMinutes ?? 30}
+                  {Math.max(24, Math.round((stats?.orphanMinAgeMinutes ?? 1440) / 60))}
                 </strong>{" "}
-                phút. Tuyệt đối không xóa ảnh học sinh đang làm bài.
+                giờ. Tuyệt đối không xóa ảnh mới tải lên trong 24 giờ gần nhất hoặc ảnh học sinh đang làm bài.
               </span>
             ) : (
               <span>
@@ -343,6 +346,10 @@ export function StorageCleanupModal({
                     {formatBytes(result.freedBytes)}
                   </strong>
                   .
+                  {result.hasMore
+                    ? " Vẫn còn thêm ảnh bài đã chấm, bấm xác nhận lần nữa để dọn tiếp."
+                    : ""}
+                  {result.warning ? ` (${result.warning})` : ""}
                 </span>
               )}
             </div>

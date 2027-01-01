@@ -191,6 +191,7 @@ export async function POST(
 
   const [
     { data: existingSubs, error: subsError },
+    { data: openSessions, error: sessionError },
     { data: questions, error: questionsError },
   ] = await Promise.all([
     admin
@@ -198,6 +199,13 @@ export async function POST(
       .select("attempt_number")
       .eq("exam_id", examId)
       .eq("student_id", auth.user.id),
+    admin
+      .from("exam_attempt_sessions")
+      .select("id, attempt_number, started_at, submitted_at")
+      .eq("exam_id", examId)
+      .eq("student_id", auth.user.id)
+      .is("submitted_at", null)
+      .order("attempt_number", { ascending: false }),
     admin
       .from("exam_questions")
       .select("id, order_index, part_type, max_points, options, correct_answer")
@@ -208,6 +216,13 @@ export async function POST(
   if (subsError) {
     return NextResponse.json(
       { error: "Không thể kiểm tra số lượt làm bài." },
+      { status: 500 },
+    );
+  }
+
+  if (sessionError) {
+    return NextResponse.json(
+      { error: "Không thể xác thực phiên làm bài." },
       { status: 500 },
     );
   }
@@ -227,28 +242,15 @@ export async function POST(
     );
   }
 
-  const maxAttemptNumber = (existingSubs ?? []).reduce(
-    (max, row) => Math.max(max, row.attempt_number),
-    0,
+  // Lấy phiên làm bài đang mở hợp lệ (chưa có bài nộp cùng attempt_number),
+  // đảm bảo vẫn nộp được nếu GV vừa xóa lượt nộp cũ hơn trong lúc HS đang thi lượt hiện tại.
+  const submittedAttemptSet = new Set(
+    (existingSubs ?? []).map((row) => row.attempt_number),
   );
-  const nextAttemptNumber = maxAttemptNumber + 1;
-
-  // Lấy mốc bắt đầu authoritative từ server (chống sửa startedAt ở client)
-  const { data: attemptSession, error: sessionError } = await admin
-    .from("exam_attempt_sessions")
-    .select("id, started_at, submitted_at")
-    .eq("exam_id", examId)
-    .eq("student_id", auth.user.id)
-    .eq("attempt_number", nextAttemptNumber)
-    .is("submitted_at", null)
-    .maybeSingle();
-
-  if (sessionError) {
-    return NextResponse.json(
-      { error: "Không thể xác thực phiên làm bài." },
-      { status: 500 },
-    );
-  }
+  const attemptSession =
+    (openSessions ?? []).find(
+      (sess) => !submittedAttemptSet.has(sess.attempt_number),
+    ) ?? null;
 
   if (!attemptSession) {
     return NextResponse.json(
@@ -259,6 +261,8 @@ export async function POST(
       { status: 400 },
     );
   }
+
+  const targetAttemptNumber = attemptSession.attempt_number;
 
   const authoritativeStartedAt = new Date(attemptSession.started_at);
   const durationDeadlineMs =
@@ -605,8 +609,6 @@ export async function POST(
     }
   }
 
-  const startedAtIso = authoritativeStartedAt.toISOString();
-
   const focusLogs = exam.enable_proctoring
     ? sanitizeFocusLogs(body.focusLogs)
     : [];
@@ -642,33 +644,102 @@ export async function POST(
   const status = hasEssay ? "pending_essay" : "graded";
   const gradedAt = hasEssay ? null : now.toISOString();
 
-  const { data: submission, error: insertError } = await admin
-    .from("exam_submissions")
-    .insert({
-      exam_id: examId,
-      student_id: auth.user.id,
-      attempt_number: nextAttemptNumber,
-      client_submission_key: idempotencyKey,
-      status,
-      answers: sanitizedAnswers,
-      auto_score: autoScore,
-      essay_score: 0,
-      total_score: autoScore,
-      essay_grades: {},
-      tab_switch_count: tabSwitchCount,
-      total_away_seconds: totalAwaySeconds,
-      auto_submit_reason: autoSubmitReason,
-      focus_logs: focusLogs as unknown as NonNullable<Json>,
-      essay_images_cleaned: false,
-      started_at: startedAtIso,
-      submitted_at: now.toISOString(),
-      graded_at: gradedAt,
-    })
-    .select("id, status, auto_score, total_score")
-    .single();
+  // Gom toàn bộ thao tác ghi DB (exam_submissions + essay_images + exam_attempt_sessions)
+  // vào 1 Postgres RPC transaction nguyên tử duy nhất (có FOR UPDATE & idempotency lock).
+  const { data: rpcRows, error: rpcError } = await admin.rpc(
+    "submit_exam_attempt_atomic",
+    {
+      p_exam_id: examId,
+      p_student_id: auth.user.id,
+      p_session_id: attemptSession.id,
+      p_attempt_number: targetAttemptNumber,
+      p_client_submission_key: idempotencyKey,
+      p_status: status,
+      p_answers: sanitizedAnswers as unknown as NonNullable<Json>,
+      p_auto_score: autoScore,
+      p_tab_switch_count: tabSwitchCount,
+      p_total_away_seconds: totalAwaySeconds,
+      p_auto_submit_reason: autoSubmitReason,
+      p_focus_logs: focusLogs as unknown as NonNullable<Json>,
+      p_submitted_at: now.toISOString(),
+      p_graded_at: gradedAt,
+      p_has_essay_questions: hasEssay,
+      p_essay_images: validatedImages as unknown as NonNullable<Json>,
+      p_close_grace_seconds: Math.round(CLOSE_GRACE_MS / 1000),
+      p_duration_grace_seconds: Math.round(DURATION_GRACE_MS / 1000),
+    },
+  );
 
-  if (insertError || !submission) {
-    if (insertError?.code === "23505") {
+  if (rpcError) {
+    const code = rpcError.code ?? "";
+    const msg = rpcError.message ?? "";
+
+    if (code === "P0001" || msg.includes("SESSION_NOT_FOUND")) {
+      return NextResponse.json(
+        {
+          error:
+            "Phiên làm bài chưa được khởi tạo hợp lệ. Vui lòng tải lại đề thi.",
+        },
+        { status: 400 },
+      );
+    }
+
+    if (code === "P0002" || msg.includes("SESSION_ALREADY_SUBMITTED")) {
+      return NextResponse.json(
+        {
+          error:
+            "Bài nộp của lượt này đã được ghi nhận. Vui lòng kiểm tra lại danh sách bài đã làm.",
+        },
+        { status: 409 },
+      );
+    }
+
+    if (code === "P0003" || msg.includes("DURATION_EXCEEDED")) {
+      return NextResponse.json(
+        { error: "Đã quá thời gian làm bài cho phép của đề thi này." },
+        { status: 403 },
+      );
+    }
+
+    if (code === "P0004" || msg.includes("MAX_ATTEMPTS_EXCEEDED")) {
+      return NextResponse.json(
+        { error: "Bạn đã sử dụng hết số lượt làm bài cho phép." },
+        { status: 403 },
+      );
+    }
+
+    if (code === "P0006" || msg.includes("EXAM_NOT_PUBLISHED")) {
+      return NextResponse.json(
+        { error: "Đề thi hiện không còn mở để nộp bài." },
+        { status: 403 },
+      );
+    }
+
+    if (code === "P0007" || msg.includes("EXAM_NOT_OPEN")) {
+      return NextResponse.json(
+        { error: "Đề thi chưa đến giờ mở." },
+        { status: 403 },
+      );
+    }
+
+    if (code === "P0008" || msg.includes("EXAM_CLOSED")) {
+      return NextResponse.json(
+        { error: "Đã quá thời gian nộp bài cho đề thi này." },
+        { status: 403 },
+      );
+    }
+
+    if (code === "23505") {
+      if (msg.includes("essay_images_storage_path_uidx")) {
+        return NextResponse.json(
+          {
+            error:
+              "Một số ảnh tự luận đã được sử dụng ở lượt nộp trước. Vui lòng chụp hoặc tải lại ảnh mới.",
+          },
+          { status: 400 },
+        );
+      }
+
       if (idempotencyKey) {
         const { data: existingByKey } = await admin
           .from("exam_submissions")
@@ -688,6 +759,7 @@ export async function POST(
           });
         }
       }
+
       return NextResponse.json(
         {
           error:
@@ -696,54 +768,27 @@ export async function POST(
         { status: 409 },
       );
     }
+
+    console.error("[student/submit] submit_exam_attempt_atomic error:", rpcError);
     return NextResponse.json(
       { error: "Không thể lưu bài nộp. Vui lòng thử lại." },
       { status: 500 },
     );
   }
 
-  // Ghi essay_images trước khi chốt submitted_at để tránh khoảng hở race với trình dọn tệp mồ côi
-  let imagesInsertWarning: string | null = null;
-  if (validatedImages.length > 0) {
-    const { error: imagesError } = await admin.from("essay_images").insert(
-      validatedImages.map((img) => ({
-        submission_id: submission.id,
-        question_id: img.question_id,
-        storage_path: img.storage_path,
-        file_size_bytes: img.file_size_bytes,
-        order_index: img.order_index,
-      })),
-    );
-
-    if (imagesError) {
-      imagesInsertWarning =
-        "Đã lưu điểm bài làm nhưng một số ảnh tự luận chưa gắn được vào bài nộp.";
-    }
-  }
-
-  // Đánh dấu phiên làm bài đã nộp
-  await admin
-    .from("exam_attempt_sessions")
-    .update({ submitted_at: now.toISOString() })
-    .eq("id", attemptSession.id);
-
-  if (imagesInsertWarning) {
+  const saved = Array.isArray(rpcRows) ? rpcRows[0] : null;
+  if (!saved?.submission_id) {
     return NextResponse.json(
-      {
-        submissionId: submission.id,
-        status: submission.status,
-        autoScore: Number(submission.auto_score),
-        totalScore: Number(submission.total_score),
-        warning: imagesInsertWarning,
-      },
-      { status: 201 },
+      { error: "Không thể lưu bài nộp. Vui lòng thử lại." },
+      { status: 500 },
     );
   }
 
   return NextResponse.json({
-    submissionId: submission.id,
-    status: submission.status,
-    autoScore: Number(submission.auto_score),
-    totalScore: Number(submission.total_score),
+    submissionId: saved.submission_id,
+    status: saved.status,
+    autoScore: Number(saved.auto_score),
+    totalScore: Number(saved.total_score),
+    ...(saved.deduplicated ? { deduplicated: true } : {}),
   });
 }

@@ -67,9 +67,10 @@ export async function GET(
     );
   }
 
-  // Fetch submissions count and safe questions in parallel (never select correct_answer / solution fields)
+  // Fetch submissions count, attempt sessions, and safe questions in parallel
   const [
     { data: existingSubs, error: subsError },
+    { data: existingSessions, error: sessionsError },
     { data: rawQuestions, error: questionsError },
   ] = await Promise.all([
     admin
@@ -77,6 +78,12 @@ export async function GET(
       .select("attempt_number")
       .eq("exam_id", examId)
       .eq("student_id", auth.user.id),
+    admin
+      .from("exam_attempt_sessions")
+      .select("id, attempt_number, started_at, submitted_at")
+      .eq("exam_id", examId)
+      .eq("student_id", auth.user.id)
+      .order("attempt_number", { ascending: true }),
     admin
       .from("exam_questions")
       .select(
@@ -89,6 +96,13 @@ export async function GET(
   if (subsError) {
     return NextResponse.json(
       { error: "Không thể kiểm tra số lượt làm bài." },
+      { status: 500 },
+    );
+  }
+
+  if (sessionsError) {
+    return NextResponse.json(
+      { error: "Không thể khởi tạo phiên làm bài." },
       { status: 500 },
     );
   }
@@ -108,55 +122,88 @@ export async function GET(
     );
   }
 
-  const maxAttemptNumber = (existingSubs ?? []).reduce(
-    (max, row) => Math.max(max, row.attempt_number),
-    0,
+  const submittedAttemptSet = new Set(
+    (existingSubs ?? []).map((row) => row.attempt_number),
   );
-  const nextAttemptNumber = maxAttemptNumber + 1;
+  const allSessions = existingSessions ?? [];
 
-  // Khởi tạo hoặc lấy lại mốc bắt đầu authoritative phía server cho lượt thi này
-  let attemptStartedAt = now.toISOString();
-  const { data: existingSession, error: sessionFetchError } = await admin
-    .from("exam_attempt_sessions")
-    .select("id, started_at, submitted_at")
-    .eq("exam_id", examId)
-    .eq("student_id", auth.user.id)
-    .eq("attempt_number", nextAttemptNumber)
-    .maybeSingle();
+  // Nếu có phiên mở mồ côi đã có bài nộp tương ứng (dữ liệu cũ), chốt lại submitted_at
+  const staleOpenSessionIds = allSessions
+    .filter(
+      (sess) =>
+        sess.submitted_at === null &&
+        submittedAttemptSet.has(sess.attempt_number),
+    )
+    .map((sess) => sess.id);
 
-  if (sessionFetchError) {
-    return NextResponse.json(
-      { error: "Không thể khởi tạo phiên làm bài." },
-      { status: 500 },
-    );
+  if (staleOpenSessionIds.length > 0) {
+    await admin
+      .from("exam_attempt_sessions")
+      .update({ submitted_at: now.toISOString() })
+      .in("id", staleOpenSessionIds);
   }
 
-  if (existingSession && existingSession.submitted_at === null) {
-    attemptStartedAt = existingSession.started_at;
-  } else if (!existingSession) {
+  // Ưu tiên tái sử dụng phiên làm bài đang mở hợp lệ (chưa có bài nộp cùng attempt_number)
+  const validOpenSessions = allSessions.filter(
+    (sess) =>
+      sess.submitted_at === null &&
+      !submittedAttemptSet.has(sess.attempt_number),
+  );
+  const activeOpenSession =
+    validOpenSessions.length > 0
+      ? validOpenSessions[validOpenSessions.length - 1]
+      : null;
+
+  let activeAttemptNumber: number;
+  let attemptStartedAt = now.toISOString();
+
+  if (activeOpenSession) {
+    activeAttemptNumber = activeOpenSession.attempt_number;
+    attemptStartedAt = activeOpenSession.started_at;
+  } else {
+    // Tính số lượt mới lớn hơn mọi bài nộp VÀ mọi phiên cũ (kể cả phiên submitted_at != null bị sót)
+    // để đảm bảo tuyệt đối không đụng unique (exam_id, student_id, attempt_number) hay kẹt lỗi 400 lúc nộp.
+    const maxSubAttempt = (existingSubs ?? []).reduce(
+      (max, row) => Math.max(max, row.attempt_number),
+      0,
+    );
+    const maxSessionAttempt = allSessions.reduce(
+      (max, row) => Math.max(max, row.attempt_number),
+      0,
+    );
+    activeAttemptNumber = Math.max(maxSubAttempt, maxSessionAttempt) + 1;
+
     const { data: insertedSession, error: insertSessionError } = await admin
       .from("exam_attempt_sessions")
       .insert({
         exam_id: examId,
         student_id: auth.user.id,
-        attempt_number: nextAttemptNumber,
+        attempt_number: activeAttemptNumber,
         started_at: now.toISOString(),
       })
-      .select("started_at")
+      .select("attempt_number, started_at")
       .single();
 
     if (insertSessionError) {
       if (insertSessionError.code === "23505") {
         const { data: raceSession } = await admin
           .from("exam_attempt_sessions")
-          .select("started_at")
+          .select("attempt_number, started_at")
           .eq("exam_id", examId)
           .eq("student_id", auth.user.id)
-          .eq("attempt_number", nextAttemptNumber)
+          .is("submitted_at", null)
+          .order("attempt_number", { ascending: false })
+          .limit(1)
           .maybeSingle();
-        if (raceSession?.started_at) {
-          attemptStartedAt = raceSession.started_at;
+
+        if (!raceSession) {
+          return NextResponse.json(
+            { error: "Không thể khởi tạo phiên làm bài. Vui lòng thử lại." },
+            { status: 500 },
+          );
         }
+        activeAttemptNumber = raceSession.attempt_number;
+        attemptStartedAt = raceSession.started_at;
       } else {
         return NextResponse.json(
           { error: "Không thể khởi tạo phiên làm bài." },
@@ -164,9 +211,12 @@ export async function GET(
         );
       }
     } else if (insertedSession?.started_at) {
+      activeAttemptNumber = insertedSession.attempt_number;
       attemptStartedAt = insertedSession.started_at;
     }
   }
+
+  const nextAttemptNumber = activeAttemptNumber;
 
   const safeQuestions: StudentSafeQuestion[] = (rawQuestions ?? []).map(
     (q) => {

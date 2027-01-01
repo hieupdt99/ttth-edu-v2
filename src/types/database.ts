@@ -380,6 +380,42 @@ export type Database = {
       [_ in never]: never;
     };
     Functions: {
+      cleanup_graded_essay_batch: {
+        Args: {
+          p_batch_limit?: number;
+          p_mode?: string;
+          p_older_than_days?: number;
+        };
+        Returns: {
+          cleaned_submissions: number;
+          deleted_images: number;
+          freed_bytes: number;
+          has_more: boolean;
+          storage_paths: string[];
+        }[];
+      };
+      delete_submission_atomic: {
+        Args: {
+          p_submission_id: string;
+        };
+        Returns: {
+          attempt_number: number | null;
+          deleted: boolean;
+          exam_id: string | null;
+          storage_paths: string[];
+          student_id: string | null;
+        }[];
+      };
+      get_essay_db_storage_stats: {
+        Args: Record<PropertyKey, never>;
+        Returns: {
+          db_used_bytes: number;
+          graded_bytes: number;
+          graded_image_count: number;
+          graded_submissions_with_images_count: number;
+          image_count: number;
+        }[];
+      };
       get_essay_storage_overview: {
         Args: {
           p_min_age_minutes?: number;
@@ -402,6 +438,35 @@ export type Database = {
           created_at: string;
           file_size_bytes: number;
           storage_path: string;
+        }[];
+      };
+      submit_exam_attempt_atomic: {
+        Args: {
+          p_answers: Json;
+          p_attempt_number: number;
+          p_auto_score: number;
+          p_auto_submit_reason: string | null;
+          p_client_submission_key: string | null;
+          p_close_grace_seconds?: number;
+          p_duration_grace_seconds?: number;
+          p_essay_images: Json;
+          p_exam_id: string;
+          p_focus_logs: Json;
+          p_graded_at: string | null;
+          p_has_essay_questions: boolean;
+          p_session_id: string;
+          p_status: string;
+          p_student_id: string;
+          p_submitted_at: string;
+          p_tab_switch_count: number;
+          p_total_away_seconds: number;
+        };
+        Returns: {
+          auto_score: number;
+          deduplicated: boolean;
+          status: string;
+          submission_id: string;
+          total_score: number;
         }[];
       };
     };

@@ -37,10 +37,21 @@ export async function GET(_request: Request, context: RouteContext) {
     );
   }
 
+  const submittedAtQuoted = `"${submission.submitted_at}"`;
+  const idQuoted = `"${id}"`;
+  const beforeFilter = `submitted_at.lt.${submittedAtQuoted},and(submitted_at.eq.${submittedAtQuoted},id.lt.${idQuoted})`;
+  const afterFilter = `submitted_at.gt.${submittedAtQuoted},and(submitted_at.eq.${submittedAtQuoted},id.gt.${idQuoted})`;
+
   const [
     { data: questions },
     { data: images },
-    { data: examSubmissionsList },
+    { data: prevSubRow },
+    { data: nextSubRow },
+    { data: nextPendingAfterRow },
+    { data: firstPendingOtherRow },
+    { count: pendingRemainingCountRaw },
+    { count: totalExamSubmissionsRaw },
+    { count: precedingCountRaw },
   ] = await Promise.all([
     admin
       .from("exam_questions")
@@ -58,24 +69,66 @@ export async function GET(_request: Request, context: RouteContext) {
       .order("order_index", { ascending: true }),
     admin
       .from("exam_submissions")
-      .select("id, status")
+      .select("id")
       .eq("exam_id", submission.exam_id)
-      .order("submitted_at", { ascending: true }),
+      .or(beforeFilter)
+      .order("submitted_at", { ascending: false })
+      .order("id", { ascending: false })
+      .limit(1)
+      .maybeSingle(),
+    admin
+      .from("exam_submissions")
+      .select("id")
+      .eq("exam_id", submission.exam_id)
+      .or(afterFilter)
+      .order("submitted_at", { ascending: true })
+      .order("id", { ascending: true })
+      .limit(1)
+      .maybeSingle(),
+    admin
+      .from("exam_submissions")
+      .select("id")
+      .eq("exam_id", submission.exam_id)
+      .eq("status", "pending_essay")
+      .or(afterFilter)
+      .order("submitted_at", { ascending: true })
+      .order("id", { ascending: true })
+      .limit(1)
+      .maybeSingle(),
+    admin
+      .from("exam_submissions")
+      .select("id")
+      .eq("exam_id", submission.exam_id)
+      .eq("status", "pending_essay")
+      .neq("id", id)
+      .order("submitted_at", { ascending: true })
+      .order("id", { ascending: true })
+      .limit(1)
+      .maybeSingle(),
+    admin
+      .from("exam_submissions")
+      .select("id", { count: "exact", head: true })
+      .eq("exam_id", submission.exam_id)
+      .eq("status", "pending_essay"),
+    admin
+      .from("exam_submissions")
+      .select("id", { count: "exact", head: true })
+      .eq("exam_id", submission.exam_id),
+    admin
+      .from("exam_submissions")
+      .select("id", { count: "exact", head: true })
+      .eq("exam_id", submission.exam_id)
+      .or(beforeFilter),
   ]);
 
-  const orderedSubs = examSubmissionsList ?? [];
-  const currentIdx = orderedSubs.findIndex((s) => s.id === id);
-  const prevSubmissionId = currentIdx > 0 ? orderedSubs[currentIdx - 1].id : null;
-  const nextSubmissionId =
-    currentIdx >= 0 && currentIdx < orderedSubs.length - 1
-      ? orderedSubs[currentIdx + 1].id
-      : null;
-  const pendingRemainingCount = orderedSubs.filter(
-    (s) => s.status === "pending_essay",
-  ).length;
+  const prevSubmissionId = prevSubRow?.id ?? null;
+  const nextSubmissionId = nextSubRow?.id ?? null;
+  const pendingRemainingCount = pendingRemainingCountRaw ?? 0;
   const nextPendingSubmissionId =
-    orderedSubs.find((s) => s.status === "pending_essay" && s.id !== id)?.id ??
-    null;
+    nextPendingAfterRow?.id ?? firstPendingOtherRow?.id ?? null;
+  const totalExamSubmissions = totalExamSubmissionsRaw ?? 0;
+  const submissionIndex =
+    totalExamSubmissions > 0 ? (precedingCountRaw ?? 0) + 1 : 0;
 
   // Create Signed URLs in 1 batched call (1 hour) for private essay-submissions bucket
   const imageList = images ?? [];
@@ -189,8 +242,8 @@ export async function GET(_request: Request, context: RouteContext) {
     examMaxPoints,
     score10,
     durationSeconds,
-    submissionIndex: currentIdx >= 0 ? currentIdx + 1 : 0,
-    totalExamSubmissions: orderedSubs.length,
+    submissionIndex,
+    totalExamSubmissions,
   });
 }
 
@@ -207,48 +260,65 @@ export async function DELETE(_request: Request, context: RouteContext) {
   }
 
   const admin = createAdminClient();
-  const { data: existing, error: fetchError } = await admin
-    .from("exam_submissions")
-    .select("id, exam_id, student_id, attempt_number")
-    .eq("id", id)
-    .maybeSingle();
 
-  if (fetchError || !existing) {
-    return NextResponse.json(
-      { error: "Không tìm thấy bài nộp để xóa." },
-      { status: 404 },
-    );
-  }
+  // Xóa nguyên tử trong DB trước (exam_submissions + essay_images cascade + exam_attempt_sessions)
+  const { data: rpcRows, error: rpcError } = await admin.rpc(
+    "delete_submission_atomic",
+    {
+      p_submission_id: id,
+    },
+  );
 
-  // Best-effort cleanup of private essay images in Storage
-  const { data: imgs } = await admin
-    .from("essay_images")
-    .select("storage_path")
-    .eq("submission_id", id);
-  const paths = (imgs ?? []).map((img) => img.storage_path).filter(Boolean);
-  if (paths.length > 0) {
-    await admin.storage.from("essay-submissions").remove(paths);
-  }
-
-  const { error: deleteError } = await admin
-    .from("exam_submissions")
-    .delete()
-    .eq("id", id);
-
-  if (deleteError) {
+  if (rpcError) {
+    console.error("[teacher/submissions/delete] delete_submission_atomic error:", rpcError);
     return NextResponse.json(
       { error: "Không thể xóa bài nộp." },
       { status: 500 },
     );
   }
 
-  // Remove matching attempt session so future retakes do not collide
-  await admin
-    .from("exam_attempt_sessions")
-    .delete()
-    .eq("exam_id", existing.exam_id)
-    .eq("student_id", existing.student_id)
-    .eq("attempt_number", existing.attempt_number);
+  const deletedRow = Array.isArray(rpcRows) ? rpcRows[0] : null;
+  if (!deletedRow?.deleted) {
+    return NextResponse.json(
+      { error: "Không tìm thấy bài nộp để xóa." },
+      { status: 404 },
+    );
+  }
 
-  return NextResponse.json({ ok: true });
+  // CHỈ xóa file ảnh trên Supabase Storage SAU KHI DB transaction đã commit thành công
+  const paths = (deletedRow.storage_paths ?? []).filter(
+    (p): p is string => typeof p === "string" && p.length > 0,
+  );
+  let storageFailedCount = 0;
+
+  for (let i = 0; i < paths.length; i += 100) {
+    const chunk = paths.slice(i, i + 100);
+    let removeError = (
+      await admin.storage.from("essay-submissions").remove(chunk)
+    ).error;
+
+    if (removeError) {
+      await new Promise((resolve) => setTimeout(resolve, 500));
+      removeError = (
+        await admin.storage.from("essay-submissions").remove(chunk)
+      ).error;
+    }
+
+    if (removeError) {
+      console.error(
+        "[teacher/submissions/delete] Failed to remove storage chunk after DB commit:",
+        { submissionId: id, count: chunk.length, error: removeError },
+      );
+      storageFailedCount += chunk.length;
+    }
+  }
+
+  return NextResponse.json({
+    ok: true,
+    ...(storageFailedCount > 0
+      ? {
+          storageWarning: `Đã xóa bài nộp nhưng có ${storageFailedCount} tệp ảnh trên Storage gặp lỗi mạng tạm thời; có thể dọn sau qua mục Tệp ảnh mồ côi.`,
+        }
+      : {}),
+  });
 }

@@ -1,17 +1,22 @@
 import Link from "next/link";
 import { ArrowRight, ClipboardCheck, FileText, Users } from "lucide-react";
 import { createClient } from "@/lib/supabase/server";
+import { createAdminClient } from "@/lib/supabase/admin";
 import { DashboardStorageCard } from "@/components/teacher/DashboardStorageCard";
+
+const ORPHAN_MIN_AGE_MINUTES = 1440; // 24 giờ
 
 export default async function TeacherDashboardPage() {
   const supabase = await createClient();
+  const admin = createAdminClient();
 
   const [
     { count: classCount },
     { count: studentCount },
     { count: examCount },
     { count: pendingCount },
-    { data: storageRows },
+    { data: dbStatsRows },
+    { data: overviewRows },
   ] = await Promise.all([
     supabase.from("classes").select("id", { count: "exact", head: true }),
     supabase
@@ -23,13 +28,17 @@ export default async function TeacherDashboardPage() {
       .from("exam_submissions")
       .select("id", { count: "exact", head: true })
       .eq("status", "pending_essay"),
-    supabase.from("essay_images").select("file_size_bytes"),
+    admin.rpc("get_essay_db_storage_stats"),
+    admin.rpc("get_essay_storage_overview", {
+      p_min_age_minutes: ORPHAN_MIN_AGE_MINUTES,
+    }),
   ]);
 
-  const usedBytes = (storageRows ?? []).reduce(
-    (sum, row) => sum + (row.file_size_bytes ?? 0),
-    0,
-  );
+  const dbStats = Array.isArray(dbStatsRows) ? dbStatsRows[0] : null;
+  const overview = Array.isArray(overviewRows) ? overviewRows[0] : null;
+  const dbUsedBytes = Number(dbStats?.db_used_bytes ?? 0);
+  const storageUsedBytes = Number(overview?.total_storage_bytes ?? 0);
+  const usedBytes = Math.max(dbUsedBytes, storageUsedBytes);
 
   const stats = [
     {
