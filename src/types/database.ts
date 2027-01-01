@@ -406,6 +406,22 @@ export type Database = {
           student_id: string | null;
         }[];
       };
+      get_active_exam_sessions: {
+        Args: {
+          p_exam_id: string;
+          p_grace_seconds?: number;
+          p_now?: string;
+        };
+        Returns: {
+          attempt_number: number;
+          class_name: string;
+          id: string;
+          started_at: string;
+          student_id: string;
+          student_name: string;
+          username: string;
+        }[];
+      };
       get_essay_db_storage_stats: {
         Args: Record<PropertyKey, never>;
         Returns: {
@@ -429,11 +445,50 @@ export type Database = {
           total_storage_objects: number;
         }[];
       };
+      get_exam_list_aggregates: {
+        Args: {
+          p_exam_ids: string[];
+        };
+        Returns: {
+          avg_score: number | null;
+          exam_id: string;
+          q_essay: number;
+          q_mcq: number;
+          q_short_answer: number;
+          q_total: number;
+          q_true_false: number;
+          sub_graded: number;
+          sub_pending_essay: number;
+          sub_total: number;
+          total_points: number;
+          warning_count: number;
+        }[];
+      };
+      get_exam_status_counts: {
+        Args: Record<PropertyKey, never>;
+        Returns: {
+          closed_count: number;
+          draft_count: number;
+          published_count: number;
+          total_count: number;
+        }[];
+      };
       get_student_essay_storage_paths: {
         Args: {
           p_student_id: string;
         };
         Returns: string[];
+      };
+      get_submission_essay_meta: {
+        Args: {
+          p_exam_ids: string[];
+          p_submission_ids: string[];
+        };
+        Returns: {
+          essay_image_count: number;
+          has_essay: boolean;
+          submission_id: string;
+        }[];
       };
       list_orphan_essay_objects: {
         Args: {

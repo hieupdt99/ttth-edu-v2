@@ -30,15 +30,20 @@ import {
 } from "@/lib/pdf/client";
 import { runWithConcurrency } from "@/lib/async-pool";
 import type { AnswerVisibilityMode, SolutionStep } from "@/types/database";
-import type { ExamSummary } from "./types";
+import type { ExamSummary, PaginationMeta } from "./types";
 import { formatDateTimeVi, fromDatetimeLocalValue } from "./format";
 import { ConfirmDeleteModal } from "./ConfirmDeleteModal";
 import { ExamPolicyFields } from "./ExamPolicyFields";
+import { PaginationBar } from "./PaginationBar";
 import { usePdfSession } from "./PdfSessionContext";
 import { useToast } from "@/components/ui/ToastProvider";
 
 interface UploadAndDraftsTabProps {
   draftExams: ExamSummary[];
+  draftTotal: number;
+  pagination: PaginationMeta;
+  loading?: boolean;
+  onPageChange: (nextPage: number) => void;
   onRefresh: () => Promise<void>;
   onExamUpdated: (examId: string, patch: Partial<ExamSummary>) => void;
   onExamDeleted: (examId: string) => void;
@@ -73,6 +78,10 @@ function revokePages(pages: RenderedPdfPage[]) {
 
 export function UploadAndDraftsTab({
   draftExams,
+  draftTotal,
+  pagination,
+  loading = false,
+  onPageChange,
   onRefresh,
   onExamUpdated,
   onExamDeleted,
@@ -1269,11 +1278,24 @@ export function UploadAndDraftsTab({
 
       {/* Draft Exams List */}
       <section className="space-y-3">
-        <h2 className="text-base font-semibold text-foreground">
-          Đề thi chờ duyệt ({draftExams.length})
-        </h2>
+        <div className="flex items-center justify-between gap-2">
+          <h2 className="text-base font-semibold text-foreground">
+            Đề thi chờ duyệt ({draftTotal})
+          </h2>
+          {loading && draftExams.length > 0 && (
+            <span className="inline-flex items-center gap-1.5 text-xs text-muted-foreground">
+              <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
+              <span>Đang cập nhật...</span>
+            </span>
+          )}
+        </div>
 
-        {draftExams.length === 0 ? (
+        {loading && draftExams.length === 0 ? (
+          <div className="flex items-center justify-center gap-2 rounded-xl border border-border bg-card py-10 text-sm text-muted-foreground">
+            <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />
+            <span>Đang tải đề thi chờ duyệt...</span>
+          </div>
+        ) : draftExams.length === 0 ? (
           <div className="rounded-xl border border-dashed border-border bg-card p-8 text-center">
             <FileText
               className="mx-auto mb-2 h-7 w-7 text-muted-foreground"
@@ -1347,6 +1369,16 @@ export function UploadAndDraftsTab({
             ))}
           </div>
         )}
+
+        <PaginationBar
+          page={pagination.page}
+          pageSize={pagination.pageSize}
+          total={pagination.total}
+          totalPages={pagination.totalPages}
+          itemLabel="đề nháp"
+          loading={loading}
+          onPageChange={onPageChange}
+        />
       </section>
       <ConfirmDeleteModal
         open={Boolean(deleteTarget)}

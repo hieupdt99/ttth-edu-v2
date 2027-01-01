@@ -43,33 +43,23 @@ export async function GET(request: Request, context: RouteContext) {
     const admin = createAdminClient();
 
   // Lightweight polling mode for the 30s "Đang làm bài" live monitor:
-  // NEVER pulls exam_questions, answers, focus_logs, or essay_grades.
+  // NEVER pulls exam_questions, answers, focus_logs, essay_grades, or full exam_submissions.
   if (mode === "active") {
-    const [
-      { data: exam, error: examError },
-      { data: openSessions },
-      { data: submittedKeysRows },
-    ] = await Promise.all([
-      admin
-        .from("mock_exams")
-        .select("id, status, duration_minutes, close_at")
-        .eq("id", id)
-        .maybeSingle(),
-      admin
-        .from("exam_attempt_sessions")
-        .select(
-          "id, student_id, attempt_number, started_at, profiles(id, full_name, username, classes(id, name, grade))",
-        )
-        .eq("exam_id", id)
-        .is("submitted_at", null)
-        .order("started_at", { ascending: false }),
-      admin
-        .from("exam_submissions")
-        .select("student_id, attempt_number")
-        .eq("exam_id", id),
-    ]);
+    const { data: exam, error: examError } = await admin
+      .from("mock_exams")
+      .select("id, status, duration_minutes, close_at")
+      .eq("id", id)
+      .maybeSingle();
 
-    if (examError || !exam) {
+    if (examError) {
+      console.error("[stats?mode=active] examError:", examError);
+      return NextResponse.json(
+        { error: "Lỗi cơ sở dữ liệu khi tải thông tin đề thi thử." },
+        { status: 500 },
+      );
+    }
+
+    if (!exam) {
       return NextResponse.json(
         { error: "Không tìm thấy đề thi thử." },
         { status: 404 },
@@ -77,78 +67,71 @@ export async function GET(request: Request, context: RouteContext) {
     }
 
     const now = new Date();
+    const nowIso = now.toISOString();
     const nowMs = now.getTime();
-    const submittedAttemptKeys = new Set(
-      (submittedKeysRows ?? []).map((s) => `${s.student_id}:${s.attempt_number}`),
-    );
     const closeMs = exam.close_at ? Date.parse(exam.close_at) : null;
     const durationLimitMs = exam.duration_minutes * 60_000;
 
-    const activeSessions =
+    if (
       exam.status !== "published" ||
       (closeMs !== null && nowMs > closeMs + ACTIVE_SESSION_GRACE_MS)
-        ? []
-        : (openSessions ?? [])
-            .filter((sess) => {
-              if (
-                submittedAttemptKeys.has(
-                  `${sess.student_id}:${sess.attempt_number}`,
-                )
-              ) {
-                return false;
-              }
-              const startedMs = Date.parse(sess.started_at);
-              if (!Number.isFinite(startedMs)) return false;
-              return (
-                nowMs - startedMs <= durationLimitMs + ACTIVE_SESSION_GRACE_MS
-              );
-            })
-            .map((sess) => {
-              const profRaw = sess.profiles as unknown;
-              const prof = Array.isArray(profRaw) ? profRaw[0] : profRaw;
-              const pObj =
-                prof && typeof prof === "object"
-                  ? (prof as {
-                      id: string;
-                      full_name: string;
-                      username: string | null;
-                      classes?: unknown;
-                    })
-                  : null;
-              const clsRaw = pObj?.classes;
-              const cls = Array.isArray(clsRaw) ? clsRaw[0] : clsRaw;
-              const cObj =
-                cls && typeof cls === "object" && "name" in cls
-                  ? (cls as { id: string; name: string; grade: number })
-                  : null;
+    ) {
+      return NextResponse.json({
+        activeSessions: [],
+        serverNow: nowIso,
+      });
+    }
 
-              const startedMs = Date.parse(sess.started_at);
-              const elapsedSeconds = Math.max(
-                0,
-                Math.round((nowMs - startedMs) / 1000),
-              );
-              const remainingSeconds = Math.max(
-                0,
-                Math.round((durationLimitMs - (nowMs - startedMs)) / 1000),
-              );
+    const { data: sessionRows, error: sessionsRpcError } = await admin.rpc(
+      "get_active_exam_sessions",
+      {
+        p_exam_id: id,
+        p_now: nowIso,
+        p_grace_seconds: Math.round(ACTIVE_SESSION_GRACE_MS / 1000),
+      },
+    );
 
-              return {
-                id: sess.id,
-                student_id: sess.student_id,
-                student_name: pObj?.full_name ?? "Học sinh",
-                username: pObj?.username ?? "",
-                class_name: cObj?.name ?? "Chưa phân lớp",
-                attempt_number: sess.attempt_number,
-                started_at: sess.started_at,
-                elapsed_seconds: elapsedSeconds,
-                remaining_seconds: remainingSeconds,
-                tab_switch_count: 0,
-              };
-            });
+    if (sessionsRpcError) {
+      console.error(
+        "[stats?mode=active] get_active_exam_sessions error:",
+        sessionsRpcError,
+      );
+      return NextResponse.json(
+        { error: "Không thể tải danh sách học sinh đang làm bài." },
+        { status: 500 },
+      );
+    }
+
+    const activeSessions = (sessionRows ?? [])
+      .filter((sess) => Number.isFinite(Date.parse(sess.started_at)))
+      .map((sess) => {
+        const startedMs = Date.parse(sess.started_at);
+        const elapsedSeconds = Math.max(
+          0,
+          Math.round((nowMs - startedMs) / 1000),
+        );
+        const remainingSeconds = Math.max(
+          0,
+          Math.round((durationLimitMs - (nowMs - startedMs)) / 1000),
+        );
+
+        return {
+          id: sess.id,
+          student_id: sess.student_id,
+          student_name: sess.student_name || "Học sinh",
+          username: sess.username || "",
+          class_name: sess.class_name || "Chưa phân lớp",
+          attempt_number: sess.attempt_number,
+          started_at: sess.started_at,
+          elapsed_seconds: elapsedSeconds,
+          remaining_seconds: remainingSeconds,
+          tab_switch_count: 0,
+        };
+      });
 
     return NextResponse.json({
       activeSessions,
-      serverNow: now.toISOString(),
+      serverNow: nowIso,
     });
   }
 

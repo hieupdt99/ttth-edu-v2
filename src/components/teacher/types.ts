@@ -34,6 +34,28 @@ export interface StudentWithClass {
   class: { id: string; name: string; grade: number } | null;
 }
 
+export interface PaginationMeta {
+  page: number;
+  pageSize: number;
+  total: number;
+  totalPages: number;
+}
+
+export interface ExamStatusCounts {
+  draft: number;
+  published: number;
+  closed: number;
+  published_or_closed: number;
+  all: number;
+}
+
+export interface ExamOptionItem {
+  id: string;
+  title: string;
+  grade: number;
+  status: ExamStatus;
+}
+
 export interface ExamSummary {
   id: string;
   title: string;

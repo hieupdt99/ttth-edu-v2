@@ -43,33 +43,103 @@ interface QuestionInput {
   solutionSteps?: Array<SolutionStep | string>;
 }
 
+const DEFAULT_PAGE_SIZE = 20;
+const MAX_PAGE_SIZE = 100;
+const OPTIONS_MODE_LIMIT = 1000;
+
+function parsePositiveInt(raw: string | null, fallback: number): number {
+  if (!raw) return fallback;
+  const parsed = Number.parseInt(raw, 10);
+  return Number.isFinite(parsed) && parsed >= 1 ? parsed : fallback;
+}
+
+function escapeIlikePattern(value: string): string {
+  return value.replace(/[\\%_]/g, (ch) => `\\${ch}`);
+}
+
 export async function GET(request: Request) {
   const auth = await requireTeacher();
   if (!auth.ok) return auth.response;
 
   const url = new URL(request.url);
-  const statusFilter = url.searchParams.get("status")?.trim() || "";
-
+  const mode = url.searchParams.get("mode")?.trim() || "";
   const admin = createAdminClient();
+
+  // Lightweight options list for dropdowns (e.g. SubmissionsTab filter)
+  if (mode === "options") {
+    const { data, error } = await admin
+      .from("mock_exams")
+      .select("id, title, grade, status")
+      .order("created_at", { ascending: false })
+      .order("id", { ascending: false })
+      .limit(OPTIONS_MODE_LIMIT);
+
+    if (error) {
+      return NextResponse.json(
+        { error: "Không thể tải danh sách đề thi." },
+        { status: 500 },
+      );
+    }
+
+    return NextResponse.json({ exams: data ?? [] });
+  }
+
+  const statusParam = url.searchParams.get("status")?.trim() || "";
+  const gradeParam = url.searchParams.get("grade")?.trim() || "";
+  const searchRaw = url.searchParams.get("q")?.trim().slice(0, 120) || "";
+  const page = parsePositiveInt(url.searchParams.get("page"), 1);
+  const pageSize = Math.min(
+    MAX_PAGE_SIZE,
+    parsePositiveInt(url.searchParams.get("pageSize"), DEFAULT_PAGE_SIZE),
+  );
+
+  const requestedStatuses = statusParam
+    ? [
+        ...new Set(
+          statusParam
+            .split(",")
+            .map((s) => s.trim())
+            .filter((s): s is ExamStatus => VALID_STATUSES.has(s as ExamStatus)),
+        ),
+      ]
+    : [];
+
+  const gradeNum =
+    gradeParam === "10" || gradeParam === "11" || gradeParam === "12"
+      ? Number(gradeParam)
+      : null;
+
+  const from = (page - 1) * pageSize;
+  const to = from + pageSize - 1;
+
   let query = admin
     .from("mock_exams")
     .select(
-      "id, title, source_filename, grade, duration_minutes, status, max_attempts, open_at, close_at, enable_proctoring, max_tab_switches, answer_visibility_mode, answer_visibility_after_attempts, scoring_config, created_by, created_at, published_at",
+      "id, title, source_filename, grade, duration_minutes, status, max_attempts, open_at, close_at, enable_proctoring, max_tab_switches, answer_visibility_mode, answer_visibility_after_attempts, scoring_config, created_by, created_at, published_at, updated_at",
+      { count: "exact" },
     )
-    .order("created_at", { ascending: false });
+    .order("created_at", { ascending: false })
+    .order("id", { ascending: false })
+    .range(from, to);
 
-  if (VALID_STATUSES.has(statusFilter as ExamStatus)) {
-    query = query.eq("status", statusFilter);
+  if (requestedStatuses.length === 1) {
+    query = query.eq("status", requestedStatuses[0]);
+  } else if (requestedStatuses.length > 1) {
+    query = query.in("status", requestedStatuses);
   }
 
-  const [{ data: exams, error: examsError }, { data: questions }, { data: subs }] =
-    await Promise.all([
-      query,
-      admin.from("exam_questions").select("exam_id, part_type, max_points"),
-      admin
-        .from("exam_submissions")
-        .select("exam_id, status, total_score, tab_switch_count"),
-    ]);
+  if (gradeNum !== null) {
+    query = query.eq("grade", gradeNum);
+  }
+
+  if (searchRaw) {
+    query = query.ilike("title", `%${escapeIlikePattern(searchRaw)}%`);
+  }
+
+  const [
+    { data: exams, error: examsError, count: totalCount },
+    { data: statusCountRows, error: countsError },
+  ] = await Promise.all([query, admin.rpc("get_exam_status_counts")]);
 
   if (examsError) {
     return NextResponse.json(
@@ -78,92 +148,114 @@ export async function GET(request: Request) {
     );
   }
 
-  const qStats = new Map<
-    string,
-    {
-      total: number;
-      mcq: number;
-      true_false: number;
-      short_answer: number;
-      essay: number;
-      totalPoints: number;
-    }
-  >();
-  for (const q of questions ?? []) {
-    const cur = qStats.get(q.exam_id) ?? {
-      total: 0,
-      mcq: 0,
-      true_false: 0,
-      short_answer: 0,
-      essay: 0,
-      totalPoints: 0,
-    };
-    cur.total += 1;
-    if (q.part_type === "mcq") cur.mcq += 1;
-    else if (q.part_type === "true_false") cur.true_false += 1;
-    else if (q.part_type === "short_answer") cur.short_answer += 1;
-    else if (q.part_type === "essay") cur.essay += 1;
-    cur.totalPoints += Number(q.max_points ?? 0);
-    qStats.set(q.exam_id, cur);
+  if (countsError) {
+    console.error("[exams] get_exam_status_counts error:", countsError);
   }
 
-  const sStats = new Map<
+  const examList = exams ?? [];
+  const total = totalCount ?? 0;
+  const totalPages = total === 0 ? 0 : Math.ceil(total / pageSize);
+
+  const countRow = statusCountRows?.[0];
+  const draftCount = Number(countRow?.draft_count ?? 0);
+  const publishedCount = Number(countRow?.published_count ?? 0);
+  const closedCount = Number(countRow?.closed_count ?? 0);
+  const allCount = Number(
+    countRow?.total_count ?? draftCount + publishedCount + closedCount,
+  );
+
+  const aggMap = new Map<
     string,
     {
-      total: number;
-      pending_essay: number;
-      graded: number;
-      scoreSum: number;
-      warningCount: number;
+      q_total: number;
+      q_mcq: number;
+      q_true_false: number;
+      q_short_answer: number;
+      q_essay: number;
+      total_points: number;
+      sub_total: number;
+      sub_pending_essay: number;
+      sub_graded: number;
+      avg_score: number | null;
+      warning_count: number;
     }
   >();
-  for (const s of subs ?? []) {
-    const cur = sStats.get(s.exam_id) ?? {
-      total: 0,
-      pending_essay: 0,
-      graded: 0,
-      scoreSum: 0,
-      warningCount: 0,
-    };
-    cur.total += 1;
-    if (s.status === "pending_essay") cur.pending_essay += 1;
-    else if (s.status === "graded") {
-      cur.graded += 1;
-      cur.scoreSum += Number(s.total_score ?? 0);
+
+  // Short-circuit: skip RPC when the current page has 0 exams
+  if (examList.length > 0) {
+    const examIds = examList.map((e) => e.id);
+    const { data: aggRows, error: aggError } = await admin.rpc(
+      "get_exam_list_aggregates",
+      { p_exam_ids: examIds },
+    );
+
+    if (aggError) {
+      console.error("[exams] get_exam_list_aggregates error:", aggError);
+      return NextResponse.json(
+        { error: "Không thể tải thống kê tổng hợp của danh sách đề thi." },
+        { status: 500 },
+      );
     }
-    if ((s.tab_switch_count ?? 0) > 0) cur.warningCount += 1;
-    sStats.set(s.exam_id, cur);
+
+    for (const row of aggRows ?? []) {
+      const subGraded = Number(row.sub_graded ?? 0);
+      const rawPoints = Number(row.total_points ?? 0);
+      const rawAvg =
+        subGraded > 0 && row.avg_score !== null && row.avg_score !== undefined
+          ? Number(row.avg_score)
+          : null;
+
+      aggMap.set(row.exam_id, {
+        q_total: Number(row.q_total ?? 0),
+        q_mcq: Number(row.q_mcq ?? 0),
+        q_true_false: Number(row.q_true_false ?? 0),
+        q_short_answer: Number(row.q_short_answer ?? 0),
+        q_essay: Number(row.q_essay ?? 0),
+        total_points: Number.isFinite(rawPoints) ? rawPoints : 0,
+        sub_total: Number(row.sub_total ?? 0),
+        sub_pending_essay: Number(row.sub_pending_essay ?? 0),
+        sub_graded: subGraded,
+        avg_score: rawAvg !== null && Number.isFinite(rawAvg) ? rawAvg : null,
+        warning_count: Number(row.warning_count ?? 0),
+      });
+    }
   }
 
   return NextResponse.json({
-    exams: (exams ?? []).map((exam) => {
-      const qc = qStats.get(exam.id) ?? {
-        total: 0,
-        mcq: 0,
-        true_false: 0,
-        short_answer: 0,
-        essay: 0,
-        totalPoints: 0,
-      };
-      const sc = sStats.get(exam.id) ?? {
-        total: 0,
-        pending_essay: 0,
-        graded: 0,
-        scoreSum: 0,
-        warningCount: 0,
-      };
+    exams: examList.map((exam) => {
+      const agg = aggMap.get(exam.id);
       return {
         ...exam,
-        question_counts: qc,
+        question_counts: {
+          total: agg?.q_total ?? 0,
+          mcq: agg?.q_mcq ?? 0,
+          true_false: agg?.q_true_false ?? 0,
+          short_answer: agg?.q_short_answer ?? 0,
+          essay: agg?.q_essay ?? 0,
+          totalPoints: agg?.total_points ?? 0,
+        },
         submission_counts: {
-          total: sc.total,
-          pending_essay: sc.pending_essay,
-          graded: sc.graded,
-          avg_score: sc.graded > 0 ? Number((sc.scoreSum / sc.graded).toFixed(2)) : null,
-          warning_count: sc.warningCount,
+          total: agg?.sub_total ?? 0,
+          pending_essay: agg?.sub_pending_essay ?? 0,
+          graded: agg?.sub_graded ?? 0,
+          avg_score: agg?.avg_score ?? null,
+          warning_count: agg?.warning_count ?? 0,
         },
       };
     }),
+    pagination: {
+      page,
+      pageSize,
+      total,
+      totalPages,
+    },
+    counts: {
+      draft: draftCount,
+      published: publishedCount,
+      closed: closedCount,
+      published_or_closed: publishedCount + closedCount,
+      all: allCount,
+    },
   });
 }
 

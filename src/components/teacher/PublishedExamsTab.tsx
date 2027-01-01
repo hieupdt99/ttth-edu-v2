@@ -12,12 +12,13 @@ import {
   Loader2,
   Lock,
   LockOpen,
+  Search,
   ShieldAlert,
   Trash2,
   X,
 } from "lucide-react";
 import type { AnswerVisibilityMode } from "@/types/database";
-import type { ExamSummary } from "./types";
+import type { ExamSummary, PaginationMeta } from "./types";
 import {
   formatAnswerVisibilityBadge,
   formatDateTimeVi,
@@ -27,11 +28,22 @@ import {
 } from "./format";
 import { ConfirmDeleteModal } from "./ConfirmDeleteModal";
 import { ExamPolicyFields } from "./ExamPolicyFields";
+import { PaginationBar } from "./PaginationBar";
 import { useToast } from "@/components/ui/ToastProvider";
 import { useModalBehavior } from "@/components/ui/useModalBehavior";
 
 interface PublishedExamsTabProps {
   exams: ExamSummary[];
+  loading: boolean;
+  pagination: PaginationMeta;
+  gradeFilter: string;
+  statusFilter: string;
+  searchQuery: string;
+  onGradeFilterChange: (value: string) => void;
+  onStatusFilterChange: (value: string) => void;
+  onSearchQueryChange: (value: string) => void;
+  onResetFilters: () => void;
+  onPageChange: (nextPage: number) => void;
   onExamUpdated: (examId: string, patch: Partial<ExamSummary>) => void;
   onExamDeleted: (examId: string) => void;
   onOpenSubmissions: (examId: string) => void;
@@ -39,6 +51,16 @@ interface PublishedExamsTabProps {
 
 export function PublishedExamsTab({
   exams,
+  loading,
+  pagination,
+  gradeFilter,
+  statusFilter,
+  searchQuery,
+  onGradeFilterChange,
+  onStatusFilterChange,
+  onSearchQueryChange,
+  onResetFilters,
+  onPageChange,
   onExamUpdated,
   onExamDeleted,
   onOpenSubmissions,
@@ -220,30 +242,119 @@ export function PublishedExamsTab({
     }
   }
 
-  if (exams.length === 0) {
-    return (
-      <section className="rounded-xl border border-dashed border-border bg-card p-10 text-center">
-        <FileCheck2
-          className="mx-auto mb-3 h-8 w-8 text-muted-foreground"
-          aria-hidden="true"
-        />
-        <p className="text-sm font-semibold text-foreground">
-          Chưa có đề thi nào được xuất bản
-        </p>
-      </section>
-    );
-  }
+  const hasActiveFilter =
+    gradeFilter !== "all" ||
+    statusFilter !== "all" ||
+    searchQuery.trim().length > 0;
 
   return (
     <div className="space-y-4">
+      {/* Compact filter bar (non-sticky) */}
+      <div className="flex flex-wrap items-center justify-between gap-2.5 rounded-xl border border-border bg-card p-3.5">
+        <div className="flex flex-1 flex-wrap items-center gap-2.5">
+          <div className="relative min-w-[200px] flex-1 sm:max-w-xs">
+            <Search
+              className="pointer-events-none absolute top-1/2 left-3 h-4 w-4 -translate-y-1/2 text-muted-foreground"
+              aria-hidden="true"
+            />
+            <input
+              type="search"
+              aria-label="Tìm theo tên đề thi"
+              placeholder="Tìm theo tên đề thi..."
+              value={searchQuery}
+              onChange={(e) => onSearchQueryChange(e.target.value)}
+              className="w-full rounded-lg border border-border bg-background py-2 pr-8 pl-9 text-sm text-foreground placeholder:text-muted-foreground"
+            />
+            {searchQuery && (
+              <button
+                type="button"
+                aria-label="Xóa từ khóa"
+                onClick={() => onSearchQueryChange("")}
+                className="absolute top-1/2 right-2 -translate-y-1/2 rounded p-0.5 text-muted-foreground hover:bg-muted hover:text-foreground"
+              >
+                <X className="h-3.5 w-3.5" aria-hidden="true" />
+              </button>
+            )}
+          </div>
+
+          <select
+            aria-label="Lọc theo khối"
+            value={gradeFilter}
+            onChange={(e) => onGradeFilterChange(e.target.value)}
+            className="rounded-lg border border-border bg-background px-3 py-2 text-sm text-foreground"
+          >
+            <option value="all">Tất cả khối</option>
+            <option value="10">Khối 10</option>
+            <option value="11">Khối 11</option>
+            <option value="12">Khối 12</option>
+          </select>
+
+          <select
+            aria-label="Lọc theo trạng thái đề"
+            value={statusFilter}
+            onChange={(e) => onStatusFilterChange(e.target.value)}
+            className="rounded-lg border border-border bg-background px-3 py-2 text-sm text-foreground"
+          >
+            <option value="all">Mọi trạng thái</option>
+            <option value="published">Đang mở</option>
+            <option value="closed">Đã đóng</option>
+          </select>
+
+          {hasActiveFilter && (
+            <button
+              type="button"
+              onClick={onResetFilters}
+              className="rounded-lg border border-border bg-card px-3 py-2 text-xs font-medium text-muted-foreground hover:bg-muted hover:text-foreground"
+            >
+              Xóa bộ lọc
+            </button>
+          )}
+        </div>
+
+        {loading && exams.length > 0 && (
+          <span className="inline-flex items-center gap-1.5 text-xs text-muted-foreground">
+            <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
+            <span>Đang cập nhật...</span>
+          </span>
+        )}
+      </div>
+
       {error && (
         <div className="rounded-lg border border-destructive/30 bg-destructive-soft px-4 py-2.5 text-sm text-destructive">
           {error}
         </div>
       )}
 
-      {/* 2-Column Published Exam Card Grid */}
-      <section className="grid grid-cols-1 gap-4 lg:grid-cols-2">
+      {loading && exams.length === 0 ? (
+        <div className="flex items-center justify-center gap-2 rounded-xl border border-border bg-card py-14 text-sm text-muted-foreground">
+          <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />
+          <span>Đang tải đề thi thử...</span>
+        </div>
+      ) : exams.length === 0 ? (
+        <section className="rounded-xl border border-dashed border-border bg-card p-10 text-center">
+          <FileCheck2
+            className="mx-auto mb-3 h-8 w-8 text-muted-foreground"
+            aria-hidden="true"
+          />
+          <p className="text-sm font-semibold text-foreground">
+            {hasActiveFilter
+              ? "Không tìm thấy đề thi nào khớp bộ lọc"
+              : "Chưa có đề thi nào được xuất bản"}
+          </p>
+          {hasActiveFilter && (
+            <button
+              type="button"
+              onClick={onResetFilters}
+              className="mt-3 rounded-lg border border-border bg-card px-3.5 py-1.5 text-xs font-medium text-foreground hover:bg-muted"
+            >
+              Xóa bộ lọc
+            </button>
+          )}
+        </section>
+      ) : (
+        <>
+          {/* 2-Column Published Exam Card Grid */}
+          <section className="grid grid-cols-1 gap-4 lg:grid-cols-2">
         {exams.map((exam) => {
           const isOpen = exam.status === "published";
           return (
@@ -414,7 +525,19 @@ export function PublishedExamsTab({
             </article>
           );
         })}
-      </section>
+          </section>
+
+          <PaginationBar
+            page={pagination.page}
+            pageSize={pagination.pageSize}
+            total={pagination.total}
+            totalPages={pagination.totalPages}
+            itemLabel="đề thi"
+            loading={loading}
+            onPageChange={onPageChange}
+          />
+        </>
+      )}
 
       {/* Quick Modal: Schedule & Attempts */}
       {scheduleExam && (
