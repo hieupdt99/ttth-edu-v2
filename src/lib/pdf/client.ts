@@ -1,3 +1,5 @@
+import { isPdfMagicBytes } from "@/lib/file-signature";
+
 export interface PdfThumbnailPage {
   pageNumber: number;
   width: number;
@@ -32,6 +34,7 @@ const THUMBNAIL_MAX_SCALE = 0.6;
 const HIGH_RES_MAX_WIDTH = 1600;
 const HIGH_RES_MAX_SCALE = 2.0;
 const MAX_PAGE_BYTES = 900 * 1024; // strictly < 900 KB per page (Vercel 4.5 MB safety)
+const MAX_PDF_FILE_BYTES = 30 * 1024 * 1024; // 30 MB client-side safety limit
 const QUALITY_STEPS = [0.84, 0.76, 0.68, 0.58, 0.48];
 
 type PdfJsModule = typeof import("pdfjs-dist");
@@ -138,11 +141,20 @@ function blobToBase64(blob: Blob): Promise<string> {
  * và tuyệt đối không gây lỗi SSR (`DOMMatrix is not defined`).
  */
 export async function loadPdfFromFile(file: File): Promise<LoadedPdfHandle> {
-  const pdfjsLib = await loadPdfJs();
+  if (file.size <= 0 || file.size > MAX_PDF_FILE_BYTES) {
+    throw new Error("Dung lượng tệp PDF phải lớn hơn 0 và nhỏ hơn 30 MB.");
+  }
+
   const buffer = await file.arrayBuffer();
+  const bytes = new Uint8Array(buffer);
+  if (!isPdfMagicBytes(bytes)) {
+    throw new Error("Tệp tải lên không phải định dạng PDF hợp lệ.");
+  }
+
+  const pdfjsLib = await loadPdfJs();
 
   const loadingTask = pdfjsLib.getDocument({
-    data: new Uint8Array(buffer),
+    data: bytes,
   });
   const doc = await loadingTask.promise;
 

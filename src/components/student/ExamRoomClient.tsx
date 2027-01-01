@@ -1336,6 +1336,7 @@ export function ExamRoomClient({ examId }: ExamRoomClientProps) {
                             id={`short-${q.id}`}
                             type="text"
                             inputMode="text"
+                            maxLength={200}
                             value={typeof qAnswer === "string" ? qAnswer : ""}
                             onChange={(e) =>
                               handleShortAnswerChange(q.id, e.target.value)

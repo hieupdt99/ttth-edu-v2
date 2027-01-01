@@ -380,7 +380,30 @@ export type Database = {
       [_ in never]: never;
     };
     Functions: {
-      [_ in never]: never;
+      get_essay_storage_overview: {
+        Args: {
+          p_min_age_minutes?: number;
+        };
+        Returns: {
+          active_draft_bytes: number;
+          active_draft_count: number;
+          orphan_bytes: number;
+          orphan_count: number;
+          total_storage_bytes: number;
+          total_storage_objects: number;
+        }[];
+      };
+      list_orphan_essay_objects: {
+        Args: {
+          p_limit?: number;
+          p_min_age_minutes?: number;
+        };
+        Returns: {
+          created_at: string;
+          file_size_bytes: number;
+          storage_path: string;
+        }[];
+      };
     };
     Enums: {
       [_ in never]: never;
@@ -464,11 +487,18 @@ export type EssayImageRow = Database["public"]["Tables"]["essay_images"]["Row"];
 
 /**
  * Payload câu hỏi an toàn trả cho học sinh đang làm bài.
- * Tuyệt đối KHÔNG chứa correct_answer, raw_solution, solution_steps, hay đáp án true/false.
+ * Tuyệt đối KHÔNG chứa correct_answer, raw_solution, solution_steps, đáp án true/false,
+ * hay metadata phân loại nội bộ (topic_code, difficulty, id6_code).
  */
 export type StudentSafeQuestion = Omit<
   ExamQuestionRow,
-  "correct_answer" | "raw_solution" | "solution_steps" | "options"
+  | "correct_answer"
+  | "raw_solution"
+  | "solution_steps"
+  | "options"
+  | "topic_code"
+  | "difficulty"
+  | "id6_code"
 > & {
   options: McqOptions | StudentSafeTrueFalseOption[] | null;
 };

@@ -3,18 +3,21 @@ import { NextRequest, NextResponse } from "next/server";
 import { requireTeacher } from "@/lib/ai/auth";
 import {
   LATEX_JSON_ESCAPE_RULE,
-  loadImagePart,
+  loadImagePartWithMeta,
   runStructuredInteraction,
   toVietnameseAiError,
   type GeminiInputPart,
 } from "@/lib/ai/gemini";
+import { readJsonBodyWithLimit } from "@/lib/ai/validation";
 import { repairLatexJsonEscapes } from "@/lib/latex/repair";
 
 export const runtime = "nodejs";
 export const maxDuration = 60;
 
 const MAX_PAYLOAD_BYTES = Math.floor(3.5 * 1024 * 1024); // strictly < 3.5 MB (Vercel 4.5 MB safety)
+const MAX_TOTAL_DECODED_IMAGE_BYTES = 3 * 1024 * 1024; // 3 MB total decoded page images
 const MAX_PAGES_PER_REQUEST = 2;
+const MAX_PAGE_NUMBER = 200;
 
 interface PageInputItem {
   pageNumber: number;
@@ -114,15 +117,23 @@ function parsePagesPayload(body: Record<string, unknown>): {
       return null;
     }
     const pages: PageInputItem[] = [];
+    const seenPageNumbers = new Set<number>();
     for (const item of body.pages) {
       if (!item || typeof item !== "object") return null;
       const obj = item as Record<string, unknown>;
       const pageNumber = Number(obj.pageNumber);
       const imageBase64 =
         typeof obj.imageBase64 === "string" ? obj.imageBase64.trim() : "";
-      if (!Number.isInteger(pageNumber) || pageNumber < 1 || !imageBase64) {
+      if (
+        !Number.isInteger(pageNumber) ||
+        pageNumber < 1 ||
+        pageNumber > MAX_PAGE_NUMBER ||
+        seenPageNumbers.has(pageNumber) ||
+        !imageBase64
+      ) {
         return null;
       }
+      seenPageNumbers.add(pageNumber);
       pages.push({
         pageNumber,
         imageBase64,
@@ -136,7 +147,12 @@ function parsePagesPayload(body: Record<string, unknown>): {
   const pageNumber = Number(body.pageNumber);
   const imageBase64 =
     typeof body.imageBase64 === "string" ? body.imageBase64.trim() : "";
-  if (!Number.isInteger(pageNumber) || pageNumber < 1 || !imageBase64) {
+  if (
+    !Number.isInteger(pageNumber) ||
+    pageNumber < 1 ||
+    pageNumber > MAX_PAGE_NUMBER ||
+    !imageBase64
+  ) {
     return null;
   }
   return {
@@ -156,49 +172,13 @@ export async function POST(req: NextRequest) {
   const auth = await requireTeacher();
   if (!auth.ok) return auth.response;
 
-  const contentLengthHeader = req.headers.get("content-length");
-  if (contentLengthHeader) {
-    const declaredLength = Number(contentLengthHeader);
-    if (Number.isFinite(declaredLength) && declaredLength > MAX_PAYLOAD_BYTES) {
-      return NextResponse.json(
-        {
-          error:
-            "Dung lượng ảnh trang PDF vượt quá giới hạn 3,5 MB. Vui lòng thử lại với ít trang hơn.",
-        },
-        { status: 413 },
-      );
-    }
-  }
-
-  let rawText: string;
-  try {
-    rawText = await req.text();
-  } catch {
-    return NextResponse.json(
-      { error: "Không thể đọc dữ liệu yêu cầu." },
-      { status: 400 },
-    );
-  }
-
-  if (Buffer.byteLength(rawText, "utf8") > MAX_PAYLOAD_BYTES) {
-    return NextResponse.json(
-      {
-        error:
-          "Dung lượng dữ liệu gửi lên vượt quá giới hạn 3,5 MB. Vui lòng giảm số trang mỗi lần gửi.",
-      },
-      { status: 413 },
-    );
-  }
-
-  let parsedBody: unknown;
-  try {
-    parsedBody = JSON.parse(rawText);
-  } catch {
-    return NextResponse.json(
-      { error: "Dữ liệu yêu cầu không đúng định dạng JSON." },
-      { status: 400 },
-    );
-  }
+  const bodyResult = await readJsonBodyWithLimit(
+    req,
+    MAX_PAYLOAD_BYTES,
+    "Dung lượng ảnh trang PDF vượt quá giới hạn 3,5 MB. Vui lòng thử lại với ít trang hơn.",
+  );
+  if (!bodyResult.ok) return bodyResult.response;
+  const parsedBody = bodyResult.data;
 
   if (!parsedBody || typeof parsedBody !== "object") {
     return NextResponse.json(
@@ -211,8 +191,7 @@ export async function POST(req: NextRequest) {
   if (!parsedInput) {
     return NextResponse.json(
       {
-        error:
-          "Vui lòng gửi pageNumber (>= 1) và imageBase64 hợp lệ (tối đa 2 trang mỗi lượt).",
+        error: `Vui lòng gửi pageNumber (1–${MAX_PAGE_NUMBER}, không trùng lặp) và imageBase64 hợp lệ (tối đa ${MAX_PAGES_PER_REQUEST} trang mỗi lượt).`,
       },
       { status: 400 },
     );
@@ -222,16 +201,27 @@ export async function POST(req: NextRequest) {
 
   try {
     const inputParts: GeminiInputPart[] = [];
+    let totalDecodedBytes = 0;
     for (const page of pages) {
-      const imagePart = await loadImagePart({
+      const loaded = await loadImagePartWithMeta({
         imageBase64: page.imageBase64,
         mimeType: page.mimeType,
       });
+      totalDecodedBytes += loaded.byteLength;
+      if (totalDecodedBytes > MAX_TOTAL_DECODED_IMAGE_BYTES) {
+        return NextResponse.json(
+          {
+            error:
+              "Tổng dung lượng ảnh các trang PDF vượt quá giới hạn 3 MB mỗi lượt.",
+          },
+          { status: 400 },
+        );
+      }
       inputParts.push({
         type: "text",
         text: `Ảnh Trang ${page.pageNumber} của đề thi PDF:`,
       });
-      inputParts.push(imagePart);
+      inputParts.push(loaded.part);
     }
 
     const pageNumbers = pages.map((p) => p.pageNumber);

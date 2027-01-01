@@ -26,7 +26,7 @@ export async function GET(
   const { data: exam, error: examError } = await admin
     .from("mock_exams")
     .select(
-      "id, title, grade, duration_minutes, status, max_attempts, open_at, close_at, enable_proctoring, max_tab_switches, answer_visibility_mode, answer_visibility_after_attempts, scoring_config, published_at",
+      "id, title, grade, duration_minutes, status, max_attempts, open_at, close_at, enable_proctoring, max_tab_switches, answer_visibility_mode, answer_visibility_after_attempts",
     )
     .eq("id", examId)
     .maybeSingle();
@@ -80,7 +80,7 @@ export async function GET(
     admin
       .from("exam_questions")
       .select(
-        "id, exam_id, order_index, part_type, max_points, topic_code, difficulty, id6_code, stem, image_url, options, created_at",
+        "id, exam_id, order_index, part_type, max_points, stem, image_url, options, created_at",
       )
       .eq("exam_id", examId)
       .order("order_index", { ascending: true }),
@@ -183,9 +183,6 @@ export async function GET(
         order_index: q.order_index,
         part_type: q.part_type,
         max_points: Number(q.max_points),
-        topic_code: q.topic_code,
-        difficulty: q.difficulty,
-        id6_code: q.id6_code,
         stem: q.stem,
         image_url: q.image_url,
         options: safeOptions,

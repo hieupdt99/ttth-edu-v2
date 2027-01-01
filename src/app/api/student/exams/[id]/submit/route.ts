@@ -1,4 +1,5 @@
 import { NextResponse } from "next/server";
+import { runWithConcurrency } from "@/lib/async-pool";
 import { createAdminClient } from "@/lib/supabase/admin";
 import type { AutoSubmitReason, FocusLogItem, Json } from "@/types/database";
 import { isValidUuid, requireStudent } from "../../../_auth";
@@ -16,6 +17,34 @@ const CLOSE_GRACE_MS = 60_000;
 const DURATION_GRACE_MS = 90_000;
 const MAX_FOCUS_LOGS = 200;
 const MAX_ESSAY_IMAGES = 100;
+const MAX_ESSAY_FILE_BYTES = 5_242_880;
+const MAX_ORDER_INDEX = 1_000;
+const MAX_SHORT_ANSWER_LENGTH = 200;
+const MAX_SHORT_ANSWER_RAW_LENGTH = 500;
+const MAX_PROCTORING_METRIC = 100_000;
+const ESSAY_FILENAME_REGEX =
+  /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\.(webp|jpg|jpeg|png)$/i;
+const ALLOWED_ESSAY_MIME_TYPES = new Set([
+  "image/webp",
+  "image/jpeg",
+  "image/png",
+]);
+
+function clampProctoringMetric(value: unknown): number {
+  if (typeof value !== "number" || !Number.isFinite(value)) return 0;
+  return Math.min(MAX_PROCTORING_METRIC, Math.max(0, Math.round(value)));
+}
+
+function parseNonNegativeNumber(value: unknown): number | null {
+  if (typeof value === "number" && Number.isFinite(value) && value >= 0) {
+    return value;
+  }
+  if (typeof value === "string" && /^\d+$/.test(value.trim())) {
+    const parsed = Number(value.trim());
+    if (Number.isFinite(parsed) && parsed >= 0) return parsed;
+  }
+  return null;
+}
 
 interface IncomingEssayImage {
   questionId: string;
@@ -50,10 +79,7 @@ function sanitizeFocusLogs(raw: unknown): FocusLogItem[] {
       !Number.isNaN(Date.parse(obj.returnedAt))
         ? new Date(obj.returnedAt).toISOString()
         : null;
-    const awaySeconds =
-      typeof obj.awaySeconds === "number" && Number.isFinite(obj.awaySeconds)
-        ? Math.max(0, Math.round(obj.awaySeconds))
-        : 0;
+    const awaySeconds = clampProctoringMetric(obj.awaySeconds);
     if (leftAt && returnedAt && awaySeconds >= 3) {
       logs.push({ leftAt, returnedAt, awaySeconds });
     }
@@ -276,7 +302,27 @@ export async function POST(
       }
       autoScore += graded.score;
     } else if (q.part_type === "short_answer") {
+      if (
+        typeof rawAns === "string" &&
+        (rawAns.length > MAX_SHORT_ANSWER_RAW_LENGTH ||
+          rawAns.trim().length > MAX_SHORT_ANSWER_LENGTH)
+      ) {
+        return NextResponse.json(
+          {
+            error: `Đáp án trả lời ngắn vượt quá độ dài tối đa ${MAX_SHORT_ANSWER_LENGTH} ký tự.`,
+          },
+          { status: 400 },
+        );
+      }
       const graded = gradeShortAnswer(rawAns, q.correct_answer, maxPoints);
+      if (graded.normalizedStudent.length > MAX_SHORT_ANSWER_LENGTH) {
+        return NextResponse.json(
+          {
+            error: `Đáp án trả lời ngắn vượt quá độ dài tối đa ${MAX_SHORT_ANSWER_LENGTH} ký tự.`,
+          },
+          { status: 400 },
+        );
+      }
       if (graded.normalizedStudent) {
         sanitizedAnswers[q.id] = graded.normalizedStudent;
       }
@@ -289,7 +335,7 @@ export async function POST(
 
   autoScore = round2(autoScore);
 
-  // Kiểm tra bảo mật đường dẫn ảnh tự luận
+  // Kiểm tra bảo mật đường dẫn, trùng lặp, tái sử dụng và kích thước thật trên Storage của ảnh tự luận
   const rawEssayImages = Array.isArray(body.essayImages) ? body.essayImages : [];
   if (rawEssayImages.length > MAX_ESSAY_IMAGES) {
     return NextResponse.json(
@@ -298,11 +344,12 @@ export async function POST(
     );
   }
 
-  const requiredPrefix = `${examId}/${auth.user.id}/`;
-  const validatedImages: Array<{
+  const canonicalExamId = exam.id;
+  const seenStoragePaths = new Set<string>();
+  const candidateImages: Array<{
     question_id: string;
     storage_path: string;
-    file_size_bytes: number;
+    filename: string;
     order_index: number;
   }> = [];
 
@@ -327,8 +374,9 @@ export async function POST(
       );
     }
 
+    const expectedPrefix = `${canonicalExamId}/${auth.user.id}/${questionId}/`;
     if (
-      !storagePath.startsWith(requiredPrefix) ||
+      !storagePath.startsWith(expectedPrefix) ||
       storagePath.includes("..") ||
       storagePath.includes("\\")
     ) {
@@ -338,26 +386,223 @@ export async function POST(
       );
     }
 
-    const fileSizeBytes =
-      typeof img.fileSizeBytes === "number" &&
-      Number.isFinite(img.fileSizeBytes) &&
-      img.fileSizeBytes >= 0
-        ? Math.min(Math.round(img.fileSizeBytes), 5_242_880)
-        : 0;
+    const filename = storagePath.slice(expectedPrefix.length);
+    if (
+      !filename ||
+      filename.includes("/") ||
+      !ESSAY_FILENAME_REGEX.test(filename)
+    ) {
+      return NextResponse.json(
+        { error: "Tên tệp ảnh tự luận không đúng định dạng cho phép." },
+        { status: 400 },
+      );
+    }
+
+    // Loại bỏ đường dẫn trùng lặp trong cùng request
+    if (seenStoragePaths.has(storagePath)) {
+      continue;
+    }
+    seenStoragePaths.add(storagePath);
 
     const orderIndex =
       typeof img.orderIndex === "number" &&
       Number.isFinite(img.orderIndex) &&
       img.orderIndex >= 0
-        ? Math.round(img.orderIndex)
-        : i;
+        ? Math.min(Math.round(img.orderIndex), MAX_ORDER_INDEX)
+        : candidateImages.length;
 
-    validatedImages.push({
+    candidateImages.push({
       question_id: questionId,
       storage_path: storagePath,
-      file_size_bytes: fileSizeBytes,
+      filename,
       order_index: orderIndex,
     });
+  }
+
+  const validatedImages: Array<{
+    question_id: string;
+    storage_path: string;
+    file_size_bytes: number;
+    order_index: number;
+  }> = [];
+
+  if (candidateImages.length > 0) {
+    // 1. Chặn tái sử dụng ảnh đã thuộc bài nộp trước
+    const candidatePaths = candidateImages.map((img) => img.storage_path);
+    const { data: existingImages, error: existingImgError } = await admin
+      .from("essay_images")
+      .select("storage_path")
+      .in("storage_path", candidatePaths);
+
+    if (existingImgError) {
+      return NextResponse.json(
+        { error: "Không thể xác thực danh sách ảnh tự luận." },
+        { status: 500 },
+      );
+    }
+
+    if ((existingImages ?? []).length > 0) {
+      return NextResponse.json(
+        {
+          error:
+            "Một số ảnh tự luận đã được sử dụng ở lượt nộp trước. Vui lòng chụp hoặc tải lại ảnh mới.",
+        },
+        { status: 400 },
+      );
+    }
+
+    // 2. Đối chiếu tồn tại & đọc kích thước thật từ Storage theo từng câu tự luận
+    const byQuestion = new Map<string, typeof candidateImages>();
+    for (const item of candidateImages) {
+      const list = byQuestion.get(item.question_id);
+      if (list) {
+        list.push(item);
+      } else {
+        byQuestion.set(item.question_id, [item]);
+      }
+    }
+
+    const verifiedSizeMap = new Map<string, number>();
+    let storageValidationFailure: { status: 400 | 500; error: string } | null =
+      null;
+
+    await runWithConcurrency(
+      Array.from(byQuestion.entries()),
+      4,
+      async ([questionId, items]) => {
+        if (storageValidationFailure) return;
+
+        const folder = `${canonicalExamId}/${auth.user.id}/${questionId}`;
+        const fileMap = new Map<
+          string,
+          { size: number | null; mimetype: string | null }
+        >();
+
+        for (let page = 0; page < 5; page += 1) {
+          const { data: listed, error: listError } = await admin.storage
+            .from("essay-submissions")
+            .list(folder, { limit: 1000, offset: page * 1000 });
+
+          if (listError) {
+            storageValidationFailure = {
+              status: 500,
+              error:
+                "Không thể xác minh ảnh tự luận trên hệ thống lưu trữ. Vui lòng thử nộp lại.",
+            };
+            return;
+          }
+
+          const entries = listed ?? [];
+          for (const entry of entries) {
+            if (!entry.id) continue; // bỏ qua thư mục ảo
+            const meta =
+              entry.metadata && typeof entry.metadata === "object"
+                ? (entry.metadata as Record<string, unknown>)
+                : null;
+            const size =
+              parseNonNegativeNumber(meta?.size) ??
+              parseNonNegativeNumber(meta?.contentLength);
+            const mimetype =
+              typeof meta?.mimetype === "string" ? meta.mimetype : null;
+            fileMap.set(entry.name, { size, mimetype });
+          }
+
+          if (entries.length < 1000) break;
+        }
+
+        for (const candidate of items) {
+          if (storageValidationFailure) return;
+          const listedObj = fileMap.get(candidate.filename);
+          if (!listedObj) {
+            storageValidationFailure = {
+              status: 400,
+              error:
+                "Một số ảnh tự luận không tồn tại trên hệ thống lưu trữ. Vui lòng kiểm tra và tải lại ảnh trước khi nộp.",
+            };
+            return;
+          }
+
+          let realSize = listedObj.size;
+          let mimetype = listedObj.mimetype;
+
+          if (realSize === null) {
+            const { data: infoData, error: infoError } = await admin.storage
+              .from("essay-submissions")
+              .info(candidate.storage_path);
+            if (infoError || !infoData) {
+              storageValidationFailure = {
+                status: 400,
+                error:
+                  "Không thể đọc thông tin tệp ảnh tự luận trên hệ thống lưu trữ.",
+              };
+              return;
+            }
+            const infoMeta =
+              infoData.metadata && typeof infoData.metadata === "object"
+                ? (infoData.metadata as Record<string, unknown>)
+                : null;
+            realSize =
+              parseNonNegativeNumber(infoData.size) ??
+              parseNonNegativeNumber(infoMeta?.size) ??
+              parseNonNegativeNumber(infoMeta?.contentLength);
+            if (!mimetype) {
+              mimetype =
+                typeof infoData.contentType === "string"
+                  ? infoData.contentType
+                  : typeof infoMeta?.mimetype === "string"
+                    ? infoMeta.mimetype
+                    : null;
+            }
+          }
+
+          if (
+            mimetype &&
+            !ALLOWED_ESSAY_MIME_TYPES.has(mimetype.trim().toLowerCase())
+          ) {
+            storageValidationFailure = {
+              status: 400,
+              error: "Định dạng tệp ảnh tự luận không hợp lệ.",
+            };
+            return;
+          }
+
+          if (realSize === null || realSize > MAX_ESSAY_FILE_BYTES) {
+            storageValidationFailure = {
+              status: 400,
+              error: "Dung lượng ảnh tự luận không hợp lệ hoặc vượt quá 5 MB.",
+            };
+            return;
+          }
+
+          verifiedSizeMap.set(candidate.storage_path, Math.round(realSize));
+        }
+      },
+    );
+
+    if (storageValidationFailure !== null) {
+      const failure: { status: 400 | 500; error: string } =
+        storageValidationFailure;
+      return NextResponse.json(
+        { error: failure.error },
+        { status: failure.status },
+      );
+    }
+
+    for (const candidate of candidateImages) {
+      const verifiedSize = verifiedSizeMap.get(candidate.storage_path);
+      if (verifiedSize === undefined) {
+        return NextResponse.json(
+          { error: "Không thể xác minh kích thước tệp ảnh tự luận." },
+          { status: 400 },
+        );
+      }
+      validatedImages.push({
+        question_id: candidate.question_id,
+        storage_path: candidate.storage_path,
+        file_size_bytes: verifiedSize,
+        order_index: candidate.order_index,
+      });
+    }
   }
 
   const startedAtIso = authoritativeStartedAt.toISOString();
@@ -365,29 +610,26 @@ export async function POST(
   const focusLogs = exam.enable_proctoring
     ? sanitizeFocusLogs(body.focusLogs)
     : [];
-  const computedTabSwitch = focusLogs.length;
-  const computedAwaySeconds = focusLogs.reduce(
-    (sum, log) => sum + log.awaySeconds,
-    0,
+  const computedTabSwitch = Math.min(MAX_PROCTORING_METRIC, focusLogs.length);
+  const computedAwaySeconds = Math.min(
+    MAX_PROCTORING_METRIC,
+    focusLogs.reduce((sum, log) => sum + log.awaySeconds, 0),
   );
 
   const tabSwitchCount = exam.enable_proctoring
-    ? Math.max(
-        computedTabSwitch,
-        typeof body.tabSwitchCount === "number" &&
-          Number.isFinite(body.tabSwitchCount)
-          ? Math.max(0, Math.round(body.tabSwitchCount))
-          : 0,
+    ? Math.min(
+        MAX_PROCTORING_METRIC,
+        Math.max(computedTabSwitch, clampProctoringMetric(body.tabSwitchCount)),
       )
     : 0;
 
   const totalAwaySeconds = exam.enable_proctoring
-    ? Math.max(
-        computedAwaySeconds,
-        typeof body.totalAwaySeconds === "number" &&
-          Number.isFinite(body.totalAwaySeconds)
-          ? Math.max(0, Math.round(body.totalAwaySeconds))
-          : 0,
+    ? Math.min(
+        MAX_PROCTORING_METRIC,
+        Math.max(
+          computedAwaySeconds,
+          clampProctoringMetric(body.totalAwaySeconds),
+        ),
       )
     : 0;
 
@@ -460,12 +702,8 @@ export async function POST(
     );
   }
 
-  // Đánh dấu phiên làm bài đã nộp
-  await admin
-    .from("exam_attempt_sessions")
-    .update({ submitted_at: now.toISOString() })
-    .eq("id", attemptSession.id);
-
+  // Ghi essay_images trước khi chốt submitted_at để tránh khoảng hở race với trình dọn tệp mồ côi
+  let imagesInsertWarning: string | null = null;
   if (validatedImages.length > 0) {
     const { error: imagesError } = await admin.from("essay_images").insert(
       validatedImages.map((img) => ({
@@ -478,18 +716,28 @@ export async function POST(
     );
 
     if (imagesError) {
-      return NextResponse.json(
-        {
-          submissionId: submission.id,
-          status: submission.status,
-          autoScore: Number(submission.auto_score),
-          totalScore: Number(submission.total_score),
-          warning:
-            "Đã lưu điểm bài làm nhưng một số ảnh tự luận chưa gắn được vào bài nộp.",
-        },
-        { status: 201 },
-      );
+      imagesInsertWarning =
+        "Đã lưu điểm bài làm nhưng một số ảnh tự luận chưa gắn được vào bài nộp.";
     }
+  }
+
+  // Đánh dấu phiên làm bài đã nộp
+  await admin
+    .from("exam_attempt_sessions")
+    .update({ submitted_at: now.toISOString() })
+    .eq("id", attemptSession.id);
+
+  if (imagesInsertWarning) {
+    return NextResponse.json(
+      {
+        submissionId: submission.id,
+        status: submission.status,
+        autoScore: Number(submission.auto_score),
+        totalScore: Number(submission.total_score),
+        warning: imagesInsertWarning,
+      },
+      { status: 201 },
+    );
   }
 
   return NextResponse.json({

@@ -5,6 +5,7 @@ import {
   runStructuredInteraction,
   toVietnameseAiError,
 } from "@/lib/ai/gemini";
+import { readJsonBodyWithLimit } from "@/lib/ai/validation";
 import { repairLatexJsonEscapes } from "@/lib/latex/repair";
 import {
   normalizeSolutionSteps,
@@ -17,7 +18,10 @@ export const runtime = "nodejs";
 export const maxDuration = 60;
 
 const CHUNK_SIZE = 6;
-const MAX_QUESTIONS = 100;
+const MAX_QUESTIONS = 20;
+const MAX_BODY_BYTES = 512 * 1024; // 512 KB
+const MAX_ID_LENGTH = 100;
+const MAX_SOLUTION_LENGTH = 20_000;
 
 interface SplitInputQuestion {
   id: string;
@@ -90,11 +94,23 @@ function parsePartType(raw: unknown): QuestionPartType | undefined {
   return undefined;
 }
 
-function parseSplitQuestion(raw: unknown): SplitInputQuestion | null {
-  if (!raw || typeof raw !== "object") return null;
+function parseSplitQuestion(
+  raw: unknown,
+): { ok: true; value: SplitInputQuestion } | { ok: false; error: string } {
+  if (!raw || typeof raw !== "object") {
+    return { ok: false, error: "Mỗi câu hỏi cần có `id` hợp lệ." };
+  }
   const obj = raw as Record<string, unknown>;
   const id = typeof obj.id === "string" ? obj.id.trim() : "";
-  if (!id) return null;
+  if (!id) {
+    return { ok: false, error: "Mỗi câu hỏi cần có `id` hợp lệ." };
+  }
+  if (id.length > MAX_ID_LENGTH) {
+    return {
+      ok: false,
+      error: `Mã câu hỏi \`id\` vượt quá giới hạn ${MAX_ID_LENGTH} ký tự.`,
+    };
+  }
 
   const rawSol =
     typeof obj.raw_solution === "string"
@@ -103,10 +119,20 @@ function parseSplitQuestion(raw: unknown): SplitInputQuestion | null {
         ? obj.rawSolution.trim()
         : "";
 
+  if (rawSol.length > MAX_SOLUTION_LENGTH) {
+    return {
+      ok: false,
+      error: `Nội dung lời giải vượt quá giới hạn ${MAX_SOLUTION_LENGTH} ký tự mỗi câu.`,
+    };
+  }
+
   return {
-    id,
-    type: parsePartType(obj.type ?? obj.partType),
-    raw_solution: rawSol,
+    ok: true,
+    value: {
+      id,
+      type: parsePartType(obj.type ?? obj.partType),
+      raw_solution: rawSol,
+    },
   };
 }
 
@@ -171,15 +197,13 @@ export async function POST(req: NextRequest) {
   const auth = await requireTeacher();
   if (!auth.ok) return auth.response;
 
-  let body: unknown;
-  try {
-    body = await req.json();
-  } catch {
-    return NextResponse.json(
-      { error: "Dữ liệu yêu cầu không đúng định dạng JSON." },
-      { status: 400 },
-    );
-  }
+  const bodyResult = await readJsonBodyWithLimit(
+    req,
+    MAX_BODY_BYTES,
+    "Dung lượng dữ liệu tách bước vượt quá giới hạn 512 KB.",
+  );
+  if (!bodyResult.ok) return bodyResult.response;
+  const body = bodyResult.data;
 
   if (!body || typeof body !== "object") {
     return NextResponse.json(
@@ -207,13 +231,10 @@ export async function POST(req: NextRequest) {
     }
     for (const item of payload.questions) {
       const parsed = parseSplitQuestion(item);
-      if (!parsed) {
-        return NextResponse.json(
-          { error: "Mỗi câu hỏi cần có `id` hợp lệ." },
-          { status: 400 },
-        );
+      if (!parsed.ok) {
+        return NextResponse.json({ error: parsed.error }, { status: 400 });
       }
-      questions.push(parsed);
+      questions.push(parsed.value);
     }
   } else if (
     typeof payload.raw_solution === "string" ||
@@ -224,6 +245,12 @@ export async function POST(req: NextRequest) {
       typeof payload.id === "string" && payload.id.trim()
         ? payload.id.trim()
         : "single";
+    if (id.length > MAX_ID_LENGTH) {
+      return NextResponse.json(
+        { error: `Mã câu hỏi \`id\` vượt quá giới hạn ${MAX_ID_LENGTH} ký tự.` },
+        { status: 400 },
+      );
+    }
     const rawSolution = (
       typeof payload.raw_solution === "string"
         ? payload.raw_solution
@@ -232,6 +259,14 @@ export async function POST(req: NextRequest) {
     if (!rawSolution) {
       return NextResponse.json(
         { error: "Nội dung lời giải `raw_solution` không được để trống." },
+        { status: 400 },
+      );
+    }
+    if (rawSolution.length > MAX_SOLUTION_LENGTH) {
+      return NextResponse.json(
+        {
+          error: `Nội dung lời giải vượt quá giới hạn ${MAX_SOLUTION_LENGTH} ký tự.`,
+        },
         { status: 400 },
       );
     }

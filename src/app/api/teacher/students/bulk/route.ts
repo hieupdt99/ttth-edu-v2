@@ -21,10 +21,18 @@ interface BulkStudentInput {
 }
 
 const BULK_CONCURRENCY = 6;
+const NO_STORE_HEADERS = { "Cache-Control": "no-store" } as const;
+
+function jsonNoStore(body: unknown, status = 200) {
+  return NextResponse.json(body, { status, headers: NO_STORE_HEADERS });
+}
 
 export async function POST(request: Request) {
   const auth = await requireTeacher();
-  if (!auth.ok) return auth.response;
+  if (!auth.ok) {
+    auth.response.headers.set("Cache-Control", "no-store");
+    return auth.response;
+  }
 
   let body: {
     rows?: BulkStudentInput[];
@@ -36,24 +44,18 @@ export async function POST(request: Request) {
       defaultClassId?: string | null;
     };
   } catch {
-    return NextResponse.json(
-      { error: "Dữ liệu gửi lên không hợp lệ." },
-      { status: 400 },
-    );
+    return jsonNoStore({ error: "Dữ liệu gửi lên không hợp lệ." }, 400);
   }
 
   const rows = Array.isArray(body.rows) ? body.rows : [];
   if (rows.length === 0) {
-    return NextResponse.json(
-      { error: "Danh sách học sinh trống." },
-      { status: 400 },
-    );
+    return jsonNoStore({ error: "Danh sách học sinh trống." }, 400);
   }
 
   if (rows.length > 500) {
-    return NextResponse.json(
+    return jsonNoStore(
       { error: "Mỗi lần chỉ nhập tối đa 500 học sinh." },
-      { status: 400 },
+      400,
     );
   }
 
@@ -64,9 +66,9 @@ export async function POST(request: Request) {
     .select("id, name, grade");
 
   if (classesError) {
-    return NextResponse.json(
+    return jsonNoStore(
       { error: "Không thể kiểm tra dữ liệu lớp hiện có." },
-      { status: 500 },
+      500,
     );
   }
 
@@ -125,9 +127,9 @@ export async function POST(request: Request) {
       .in("username", lookupList);
 
     if (profilesError) {
-      return NextResponse.json(
+      return jsonNoStore(
         { error: "Không thể kiểm tra danh sách tài khoản hiện có." },
-        { status: 500 },
+        500,
       );
     }
 
@@ -314,7 +316,7 @@ export async function POST(request: Request) {
 
   failed.sort((a, b) => a.index - b.index);
 
-  return NextResponse.json({
+  return jsonNoStore({
     createdCount: created.length,
     failedCount: failed.length,
     created,

@@ -2,14 +2,22 @@ import { NextResponse } from "next/server";
 import { createClient } from "@/lib/supabase/server";
 import { createAdminClient } from "@/lib/supabase/admin";
 import {
+  MAX_LOGIN_IDENTIFIER_LENGTH,
+  MAX_LOGIN_PASSWORD_LENGTH,
   isValidUsername,
   normalizeUsername,
   studentUsernameToEmail,
-} from "@/app/api/teacher/_auth";
+} from "@/lib/username";
 
 interface LoginRequestBody {
-  identifier?: string;
-  password?: string;
+  identifier?: unknown;
+  password?: unknown;
+}
+
+const NO_STORE_HEADERS = { "Cache-Control": "no-store" } as const;
+
+function jsonNoStore(body: unknown, status = 200) {
+  return NextResponse.json(body, { status, headers: NO_STORE_HEADERS });
 }
 
 export async function POST(request: Request) {
@@ -17,69 +25,46 @@ export async function POST(request: Request) {
   try {
     body = (await request.json()) as LoginRequestBody;
   } catch {
-    return NextResponse.json(
-      { error: "Dữ liệu đăng nhập không hợp lệ." },
-      { status: 400 },
-    );
+    return jsonNoStore({ error: "Dữ liệu đăng nhập không hợp lệ." }, 400);
   }
 
-  const identifier = body.identifier?.trim() ?? "";
-  const password = body.password ?? "";
+  if (
+    !body ||
+    typeof body !== "object" ||
+    (body.identifier !== undefined && typeof body.identifier !== "string") ||
+    (body.password !== undefined && typeof body.password !== "string")
+  ) {
+    return jsonNoStore({ error: "Dữ liệu đăng nhập không hợp lệ." }, 400);
+  }
+
+  const identifier =
+    typeof body.identifier === "string" ? body.identifier.trim() : "";
+  const password = typeof body.password === "string" ? body.password : "";
 
   if (!identifier || !password) {
-    return NextResponse.json(
+    return jsonNoStore(
       { error: "Vui lòng nhập tài khoản và mật khẩu." },
-      { status: 400 },
+      400,
     );
   }
 
-  const admin = createAdminClient();
-  let email = identifier.toLowerCase();
-  let preloadedProfile: {
-    id: string;
-    role: string;
-    is_locked: boolean;
-    full_name: string;
-  } | null = null;
+  if (
+    identifier.length > MAX_LOGIN_IDENTIFIER_LENGTH ||
+    password.length > MAX_LOGIN_PASSWORD_LENGTH
+  ) {
+    return jsonNoStore({ error: "Dữ liệu đăng nhập không hợp lệ." }, 400);
+  }
 
-  // If user enters a student username (no '@'), look up profile once and derive email deterministically
+  let email = identifier.toLowerCase();
+
+  // For username logins (no '@'), validate format and deterministically map to student email
+  // without pre-querying `profiles`, so every attempt goes through Supabase Auth rate limits & timing.
   if (!identifier.includes("@")) {
     const normalizedUsername = normalizeUsername(identifier);
     if (!isValidUsername(normalizedUsername)) {
-      return NextResponse.json(
-        { error: "Sai tài khoản hoặc mật khẩu." },
-        { status: 401 },
-      );
+      return jsonNoStore({ error: "Sai tài khoản hoặc mật khẩu." }, 401);
     }
-
-    const { data: profileByUsername, error: lookupError } = await admin
-      .from("profiles")
-      .select("id, role, is_locked, full_name")
-      .eq("username", normalizedUsername)
-      .maybeSingle();
-
-    if (lookupError || !profileByUsername) {
-      return NextResponse.json(
-        { error: "Sai tài khoản hoặc mật khẩu." },
-        { status: 401 },
-      );
-    }
-
-    preloadedProfile = profileByUsername;
-    if (profileByUsername.role === "teacher") {
-      const { data: authUserRes, error: authUserError } =
-        await admin.auth.admin.getUserById(profileByUsername.id);
-      const teacherEmail = authUserRes?.user?.email?.trim().toLowerCase();
-      if (authUserError || !teacherEmail) {
-        return NextResponse.json(
-          { error: "Sai tài khoản hoặc mật khẩu." },
-          { status: 401 },
-        );
-      }
-      email = teacherEmail;
-    } else {
-      email = studentUsernameToEmail(normalizedUsername);
-    }
+    email = studentUsernameToEmail(normalizedUsername);
   }
 
   const supabase = await createClient();
@@ -90,42 +75,35 @@ export async function POST(request: Request) {
     });
 
   if (signInError || !signInData.user) {
-    return NextResponse.json(
-      { error: "Sai tài khoản hoặc mật khẩu." },
-      { status: 401 },
-    );
+    return jsonNoStore({ error: "Sai tài khoản hoặc mật khẩu." }, 401);
   }
 
-  // Reuse profile already fetched for username login; otherwise query once for email login
-  let profile = preloadedProfile;
-  if (!profile || profile.id !== signInData.user.id) {
-    const { data: fetchedProfile, error: profileError } = await admin
-      .from("profiles")
-      .select("id, role, is_locked, full_name")
-      .eq("id", signInData.user.id)
-      .maybeSingle();
+  const admin = createAdminClient();
+  const { data: profile, error: profileError } = await admin
+    .from("profiles")
+    .select("id, role, is_locked, full_name")
+    .eq("id", signInData.user.id)
+    .maybeSingle();
 
-    if (profileError || !fetchedProfile) {
-      await supabase.auth.signOut();
-      return NextResponse.json(
-        { error: "Tài khoản chưa được cấp hồ sơ trên hệ thống." },
-        { status: 403 },
-      );
-    }
-    profile = fetchedProfile;
+  if (profileError || !profile) {
+    await supabase.auth.signOut();
+    return jsonNoStore(
+      { error: "Tài khoản chưa được cấp hồ sơ trên hệ thống." },
+      403,
+    );
   }
 
   if (profile.is_locked) {
     await supabase.auth.signOut();
-    return NextResponse.json(
+    return jsonNoStore(
       { error: "Tài khoản đã bị khóa. Vui lòng liên hệ giáo viên." },
-      { status: 403 },
+      403,
     );
   }
 
   const redirectTo = profile.role === "teacher" ? "/teacher" : "/student";
 
-  return NextResponse.json({
+  return jsonNoStore({
     ok: true,
     role: profile.role,
     fullName: profile.full_name,

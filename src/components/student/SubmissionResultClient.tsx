@@ -117,12 +117,19 @@ export function SubmissionResultClient({
     let correct = 0;
     let wrong = 0;
     let pendingEssay = 0;
+    let answered = 0;
+    let unanswered = 0;
     for (const q of questions) {
+      if (q.is_answered) {
+        answered += 1;
+      } else {
+        unanswered += 1;
+      }
       if (q.part_type === "essay" && q.is_correct === null) {
         pendingEssay += 1;
       } else if (q.is_correct === true) {
         correct += 1;
-      } else {
+      } else if (q.is_correct === false) {
         wrong += 1;
       }
     }
@@ -131,6 +138,8 @@ export function SubmissionResultClient({
       correct,
       wrong,
       pendingEssay,
+      answered,
+      unanswered,
     };
   }, [data]);
 
@@ -145,6 +154,12 @@ export function SubmissionResultClient({
 
   const filteredQuestions = useMemo(() => {
     if (filter === "all") return indexedQuestions;
+    if (
+      data?.answers_revealed === false &&
+      (filter === "correct" || filter === "wrong")
+    ) {
+      return indexedQuestions;
+    }
     if (filter === "correct") {
       return indexedQuestions.filter((item) => item.question.is_correct === true);
     }
@@ -161,7 +176,7 @@ export function SubmissionResultClient({
       );
     }
     return indexedQuestions;
-  }, [indexedQuestions, filter]);
+  }, [indexedQuestions, filter, data?.answers_revealed]);
 
   const partBreakdown = useMemo(() => {
     const questions = data?.questions ?? [];
@@ -452,7 +467,7 @@ export function SubmissionResultClient({
         </div>
 
         {/* Per-part score breakdown */}
-        {partBreakdown.length > 0 && (
+        {answersRevealed && partBreakdown.length > 0 && (
           <div className="mt-3 grid grid-cols-2 gap-2 sm:grid-cols-4">
             {partBreakdown.map((part) => (
               <div
@@ -481,20 +496,39 @@ export function SubmissionResultClient({
 
         {/* Summary pills */}
         <div className="mt-4 flex flex-wrap items-center gap-2 border-t border-border/70 pt-4 text-xs">
-          <span className="inline-flex items-center gap-1 rounded-full bg-success-soft px-2.5 py-1 font-medium text-success">
-            <CheckCircle2 className="h-3.5 w-3.5" aria-hidden="true" />
-            Đúng hoàn toàn:{" "}
-            <strong className="font-mono tabular-nums">
-              {summaryCounts.correct}
-            </strong>
-          </span>
-          <span className="inline-flex items-center gap-1 rounded-full bg-destructive-soft px-2.5 py-1 font-medium text-destructive">
-            <XCircle className="h-3.5 w-3.5" aria-hidden="true" />
-            Sai / chưa đạt:{" "}
-            <strong className="font-mono tabular-nums">
-              {summaryCounts.wrong}
-            </strong>
-          </span>
+          {answersRevealed ? (
+            <>
+              <span className="inline-flex items-center gap-1 rounded-full bg-success-soft px-2.5 py-1 font-medium text-success">
+                <CheckCircle2 className="h-3.5 w-3.5" aria-hidden="true" />
+                Đúng hoàn toàn:{" "}
+                <strong className="font-mono tabular-nums">
+                  {summaryCounts.correct}
+                </strong>
+              </span>
+              <span className="inline-flex items-center gap-1 rounded-full bg-destructive-soft px-2.5 py-1 font-medium text-destructive">
+                <XCircle className="h-3.5 w-3.5" aria-hidden="true" />
+                Sai / chưa đạt:{" "}
+                <strong className="font-mono tabular-nums">
+                  {summaryCounts.wrong}
+                </strong>
+              </span>
+            </>
+          ) : (
+            <>
+              <span className="inline-flex items-center gap-1 rounded-full bg-secondary/10 px-2.5 py-1 font-medium text-secondary">
+                Đã trả lời:{" "}
+                <strong className="font-mono tabular-nums">
+                  {summaryCounts.answered}
+                </strong>
+              </span>
+              <span className="inline-flex items-center gap-1 rounded-full bg-muted px-2.5 py-1 font-medium text-muted-foreground">
+                Chưa làm:{" "}
+                <strong className="font-mono tabular-nums">
+                  {summaryCounts.unanswered}
+                </strong>
+              </span>
+            </>
+          )}
           {summaryCounts.pendingEssay > 0 && (
             <span className="inline-flex items-center gap-1 rounded-full bg-warning-soft px-2.5 py-1 font-medium text-warning">
               <Clock className="h-3.5 w-3.5" aria-hidden="true" />
@@ -526,18 +560,22 @@ export function SubmissionResultClient({
             onClick={() => setFilter("all")}
             label={`Tất cả (${summaryCounts.total})`}
           />
-          <FilterPill
-            active={filter === "wrong"}
-            onClick={() => setFilter("wrong")}
-            label={`Chỉ xem câu sai / chưa đạt (${summaryCounts.wrong})`}
-            tone="destructive"
-          />
-          <FilterPill
-            active={filter === "correct"}
-            onClick={() => setFilter("correct")}
-            label={`Câu đúng (${summaryCounts.correct})`}
-            tone="success"
-          />
+          {answersRevealed && (
+            <>
+              <FilterPill
+                active={filter === "wrong"}
+                onClick={() => setFilter("wrong")}
+                label={`Chỉ xem câu sai / chưa đạt (${summaryCounts.wrong})`}
+                tone="destructive"
+              />
+              <FilterPill
+                active={filter === "correct"}
+                onClick={() => setFilter("correct")}
+                label={`Câu đúng (${summaryCounts.correct})`}
+                tone="success"
+              />
+            </>
+          )}
           {hasEssay && (
             <FilterPill
               active={filter === "essay"}
@@ -597,17 +635,33 @@ export function SubmissionResultClient({
                       {displayNumber}
                     </span>
 
-                    <span className="font-mono text-xs font-semibold tabular-nums text-foreground">
-                      {q.earned_score !== null
-                        ? q.earned_score.toFixed(2)
-                        : "—"}
-                      /{q.max_points.toFixed(2)} đ
-                    </span>
+                    {answersRevealed || q.part_type === "essay" ? (
+                      <span className="font-mono text-xs font-semibold tabular-nums text-foreground">
+                        {q.earned_score !== null
+                          ? q.earned_score.toFixed(2)
+                          : "—"}
+                        /{q.max_points.toFixed(2)} đ
+                      </span>
+                    ) : (
+                      <span className="font-mono text-xs font-semibold tabular-nums text-muted-foreground">
+                        {q.max_points.toFixed(2)} đ
+                      </span>
+                    )}
 
                     {q.part_type === "essay" && q.is_correct === null ? (
                       <span className="inline-flex items-center gap-1 rounded-full bg-warning-soft px-2 py-0.5 text-[11px] font-semibold text-warning">
                         <Clock className="h-3 w-3" aria-hidden="true" />
                         Chờ giáo viên chấm tự luận
+                      </span>
+                    ) : !answersRevealed && q.part_type !== "essay" ? (
+                      <span
+                        className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[11px] font-semibold ${
+                          q.is_answered
+                            ? "bg-secondary/10 text-secondary"
+                            : "bg-muted text-muted-foreground"
+                        }`}
+                      >
+                        {q.is_answered ? "Đã trả lời" : "Chưa làm"}
                       </span>
                     ) : q.is_correct ? (
                       <span className="inline-flex items-center gap-1 rounded-full bg-success-soft px-2 py-0.5 text-[11px] font-semibold text-success">
@@ -1061,9 +1115,11 @@ function QuestionAnswerComparison({
       <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
         <div
           className={`rounded-lg border p-3 ${
-            q.is_correct
-              ? "border-success/50 bg-success-soft"
-              : "border-destructive/40 bg-destructive-soft"
+            !answersRevealed
+              ? "border-secondary/40 bg-secondary/10"
+              : q.is_correct
+                ? "border-success/50 bg-success-soft"
+                : "border-destructive/40 bg-destructive-soft"
           }`}
         >
           <p className="text-[11px] font-medium text-muted-foreground">

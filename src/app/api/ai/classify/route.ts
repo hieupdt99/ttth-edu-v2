@@ -5,6 +5,7 @@ import {
   runStructuredInteraction,
   toVietnameseAiError,
 } from "@/lib/ai/gemini";
+import { readJsonBodyWithLimit } from "@/lib/ai/validation";
 import { repairLatexJsonEscapes } from "@/lib/latex/repair";
 import {
   findLessonByCode,
@@ -23,7 +24,14 @@ export const runtime = "nodejs";
 export const maxDuration = 60;
 
 const CHUNK_SIZE = 6;
-const MAX_QUESTIONS = 100;
+const MAX_QUESTIONS = 20;
+const MAX_BODY_BYTES = 512 * 1024; // 512 KB
+const MAX_ID_LENGTH = 100;
+const MAX_PART_TYPE_LENGTH = 32;
+const MAX_STEM_LENGTH = 10_000;
+const MAX_OPTIONS_LENGTH = 8_000;
+const MAX_CORRECT_ANSWER_LENGTH = 2_000;
+const MAX_SOLUTION_LENGTH = 20_000;
 
 interface ClassifyInputQuestion {
   id: string;
@@ -244,17 +252,79 @@ function formatQuestionForClassifyPrompt(
   return lines.join("\n");
 }
 
-function validateClassifyQuestion(raw: unknown): ClassifyInputQuestion | null {
-  if (!raw || typeof raw !== "object") return null;
+function measureOptionsLength(options: unknown): number {
+  if (options == null) return 0;
+  if (typeof options === "string") return options.length;
+  try {
+    return JSON.stringify(options).length;
+  } catch {
+    return MAX_OPTIONS_LENGTH + 1;
+  }
+}
+
+function validateClassifyQuestion(
+  raw: unknown,
+): { ok: true; value: ClassifyInputQuestion } | { ok: false; error: string } {
+  if (!raw || typeof raw !== "object") {
+    return {
+      ok: false,
+      error: "Mỗi câu hỏi cần có `id` và nội dung đề/phương án/lời giải hợp lệ.",
+    };
+  }
   const obj = raw as Record<string, unknown>;
   const id = typeof obj.id === "string" ? obj.id.trim() : "";
   const stem = typeof obj.stem === "string" ? obj.stem.trim() : "";
   const rawSolution =
     typeof obj.rawSolution === "string" ? obj.rawSolution.trim() : "";
+  const correctAnswer =
+    typeof obj.correctAnswer === "string" ? obj.correctAnswer : null;
+  const partType =
+    typeof obj.partType === "string" ? obj.partType.trim() : undefined;
   const options = obj.options;
 
-  if (!id) return null;
-  if (!stem && !rawSolution && !hasAnyOptionContent(options)) return null;
+  if (!id || (!stem && !rawSolution && !hasAnyOptionContent(options))) {
+    return {
+      ok: false,
+      error: "Mỗi câu hỏi cần có `id` và nội dung đề/phương án/lời giải hợp lệ.",
+    };
+  }
+
+  if (id.length > MAX_ID_LENGTH) {
+    return {
+      ok: false,
+      error: `Mã câu hỏi \`id\` vượt quá giới hạn ${MAX_ID_LENGTH} ký tự.`,
+    };
+  }
+  if (partType && partType.length > MAX_PART_TYPE_LENGTH) {
+    return {
+      ok: false,
+      error: `Trường \`partType\` vượt quá giới hạn ${MAX_PART_TYPE_LENGTH} ký tự.`,
+    };
+  }
+  if (stem.length > MAX_STEM_LENGTH) {
+    return {
+      ok: false,
+      error: `Nội dung đề bài vượt quá giới hạn ${MAX_STEM_LENGTH} ký tự mỗi câu.`,
+    };
+  }
+  if (measureOptionsLength(options) > MAX_OPTIONS_LENGTH) {
+    return {
+      ok: false,
+      error: `Nội dung phương án vượt quá giới hạn ${MAX_OPTIONS_LENGTH} ký tự mỗi câu.`,
+    };
+  }
+  if (correctAnswer && correctAnswer.length > MAX_CORRECT_ANSWER_LENGTH) {
+    return {
+      ok: false,
+      error: `Đáp án chuẩn vượt quá giới hạn ${MAX_CORRECT_ANSWER_LENGTH} ký tự mỗi câu.`,
+    };
+  }
+  if (rawSolution.length > MAX_SOLUTION_LENGTH) {
+    return {
+      ok: false,
+      error: `Lời giải gốc vượt quá giới hạn ${MAX_SOLUTION_LENGTH} ký tự mỗi câu.`,
+    };
+  }
 
   const maxPointsRaw =
     typeof obj.maxPoints === "number"
@@ -264,17 +334,19 @@ function validateClassifyQuestion(raw: unknown): ClassifyInputQuestion | null {
         : null;
 
   return {
-    id,
-    stem,
-    options,
-    correctAnswer:
-      typeof obj.correctAnswer === "string" ? obj.correctAnswer : null,
-    maxPoints:
-      maxPointsRaw !== null && Number.isFinite(maxPointsRaw)
-        ? maxPointsRaw
-        : null,
-    rawSolution: rawSolution || null,
-    partType: typeof obj.partType === "string" ? obj.partType : undefined,
+    ok: true,
+    value: {
+      id,
+      stem,
+      options,
+      correctAnswer,
+      maxPoints:
+        maxPointsRaw !== null && Number.isFinite(maxPointsRaw)
+          ? maxPointsRaw
+          : null,
+      rawSolution: rawSolution || null,
+      partType,
+    },
   };
 }
 
@@ -444,15 +516,13 @@ export async function POST(req: NextRequest) {
   const auth = await requireTeacher();
   if (!auth.ok) return auth.response;
 
-  let body: unknown;
-  try {
-    body = await req.json();
-  } catch {
-    return NextResponse.json(
-      { error: "Dữ liệu yêu cầu không đúng định dạng JSON." },
-      { status: 400 },
-    );
-  }
+  const bodyResult = await readJsonBodyWithLimit(
+    req,
+    MAX_BODY_BYTES,
+    "Dung lượng dữ liệu phân loại vượt quá giới hạn 512 KB.",
+  );
+  if (!bodyResult.ok) return bodyResult.response;
+  const body = bodyResult.data;
 
   const rawQuestions =
     body && typeof body === "object"
@@ -476,13 +546,10 @@ export async function POST(req: NextRequest) {
   const questions: ClassifyInputQuestion[] = [];
   for (const item of rawQuestions) {
     const validated = validateClassifyQuestion(item);
-    if (!validated) {
-      return NextResponse.json(
-        { error: "Mỗi câu hỏi cần có `id` và nội dung đề/phương án/lời giải hợp lệ." },
-        { status: 400 },
-      );
+    if (!validated.ok) {
+      return NextResponse.json({ error: validated.error }, { status: 400 });
     }
-    questions.push(validated);
+    questions.push(validated.value);
   }
 
   try {

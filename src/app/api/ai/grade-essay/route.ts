@@ -7,17 +7,29 @@ import {
 import {
   LATEX_JSON_ESCAPE_RULE,
   type EssayImageInput,
-  loadImagePart,
+  type GeminiInputPart,
+  loadImagePartWithMeta,
   runStructuredInteraction,
   toVietnameseAiError,
 } from "@/lib/ai/gemini";
+import {
+  readJsonBodyWithLimit,
+  verifyEssayStoragePathsExist,
+} from "@/lib/ai/validation";
 import { repairLatexJsonEscapes } from "@/lib/latex/repair";
 
 export const runtime = "nodejs";
 export const maxDuration = 60;
 
+const MAX_BODY_BYTES = 4 * 1024 * 1024; // 4 MB
 const MAX_IMAGES = 10;
 const MAX_TOTAL_BASE64_BYTES = 3 * 1024 * 1024;
+const MAX_TOTAL_IMAGE_BYTES = 15 * 1024 * 1024; // 15 MB total across all images per request
+const MAX_STEM_LENGTH = 10_000;
+const MAX_SOLUTION_LENGTH = 20_000;
+const MAX_SOLUTION_STEPS = 20;
+const MAX_TOTAL_STEPS_LENGTH = 20_000;
+const MAX_POINTS = 100;
 
 interface AiGradeDraftPayload {
   suggestedScore: number;
@@ -60,15 +72,13 @@ export async function POST(req: NextRequest) {
   const auth = await requireTeacher();
   if (!auth.ok) return auth.response;
 
-  let body: unknown;
-  try {
-    body = await req.json();
-  } catch {
-    return NextResponse.json(
-      { error: "Dữ liệu yêu cầu không đúng định dạng JSON." },
-      { status: 400 },
-    );
-  }
+  const bodyResult = await readJsonBodyWithLimit(
+    req,
+    MAX_BODY_BYTES,
+    "Dung lượng dữ liệu chấm nháp vượt quá giới hạn 4 MB.",
+  );
+  if (!bodyResult.ok) return bodyResult.response;
+  const body = bodyResult.data;
 
   if (!body || typeof body !== "object") {
     return NextResponse.json(
@@ -109,23 +119,76 @@ export async function POST(req: NextRequest) {
       { status: 400 },
     );
   }
+  if (questionStem.length > MAX_STEM_LENGTH) {
+    return NextResponse.json(
+      {
+        error: `Nội dung đề bài vượt quá giới hạn ${MAX_STEM_LENGTH} ký tự.`,
+      },
+      { status: 400 },
+    );
+  }
 
   const maxPoints = Number(payload.maxPoints);
-  if (!Number.isFinite(maxPoints) || maxPoints <= 0) {
+  if (!Number.isFinite(maxPoints) || maxPoints <= 0 || maxPoints > MAX_POINTS) {
     return NextResponse.json(
-      { error: "Điểm tối đa `maxPoints` phải là số dương hợp lệ." },
+      {
+        error: `Điểm tối đa \`maxPoints\` phải là số dương hợp lệ (<= ${MAX_POINTS}).`,
+      },
       { status: 400 },
     );
   }
 
   const rawSolution =
     typeof payload.rawSolution === "string" ? payload.rawSolution.trim() : "";
+  if (rawSolution.length > MAX_SOLUTION_LENGTH) {
+    return NextResponse.json(
+      {
+        error: `Lời giải tham khảo vượt quá giới hạn ${MAX_SOLUTION_LENGTH} ký tự.`,
+      },
+      { status: 400 },
+    );
+  }
+
+  if (
+    Array.isArray(payload.solutionSteps) &&
+    payload.solutionSteps.length > MAX_SOLUTION_STEPS
+  ) {
+    return NextResponse.json(
+      {
+        error: `Hướng dẫn chấm tối đa ${MAX_SOLUTION_STEPS} bước.`,
+      },
+      { status: 400 },
+    );
+  }
+
   const solutionSteps = normalizeSolutionSteps(payload.solutionSteps).map(
     formatSolutionStepText,
   );
+  if (solutionSteps.length > MAX_SOLUTION_STEPS) {
+    return NextResponse.json(
+      {
+        error: `Hướng dẫn chấm tối đa ${MAX_SOLUTION_STEPS} bước.`,
+      },
+      { status: 400 },
+    );
+  }
+  const totalStepsLength = solutionSteps.reduce(
+    (sum, step) => sum + step.length,
+    0,
+  );
+  if (totalStepsLength > MAX_TOTAL_STEPS_LENGTH) {
+    return NextResponse.json(
+      {
+        error: `Tổng độ dài các bước hướng dẫn chấm vượt quá giới hạn ${MAX_TOTAL_STEPS_LENGTH} ký tự.`,
+      },
+      { status: 400 },
+    );
+  }
 
   const imageInputs: EssayImageInput[] = [];
+  const storagePathsToVerify: string[] = [];
   let totalBase64Bytes = 0;
+
   for (const item of payload.images) {
     if (!item || typeof item !== "object") {
       return NextResponse.json(
@@ -135,11 +198,15 @@ export async function POST(req: NextRequest) {
     }
     const imgObj = item as Record<string, unknown>;
     const storagePath =
-      typeof imgObj.storagePath === "string" ? imgObj.storagePath : undefined;
+      typeof imgObj.storagePath === "string"
+        ? imgObj.storagePath.trim()
+        : undefined;
     const imageBase64 =
       typeof imgObj.imageBase64 === "string" ? imgObj.imageBase64 : undefined;
 
-    if (!storagePath?.trim() && imageBase64?.trim()) {
+    if (storagePath) {
+      storagePathsToVerify.push(storagePath);
+    } else if (imageBase64?.trim()) {
       const stripped = imageBase64
         .trim()
         .replace(/^data:[^;]+;base64,/, "")
@@ -164,10 +231,47 @@ export async function POST(req: NextRequest) {
     });
   }
 
+  if (storagePathsToVerify.length > 0) {
+    const verifyRes = await verifyEssayStoragePathsExist(storagePathsToVerify);
+    if (!verifyRes.ok) {
+      return NextResponse.json(
+        { error: verifyRes.error },
+        { status: verifyRes.status },
+      );
+    }
+    let declaredStorageBytes = 0;
+    for (const path of storagePathsToVerify) {
+      declaredStorageBytes += verifyRes.declaredBytesByPath.get(path) ?? 0;
+    }
+    if (declaredStorageBytes + totalBase64Bytes > MAX_TOTAL_IMAGE_BYTES) {
+      return NextResponse.json(
+        {
+          error:
+            "Tổng dung lượng ảnh bài làm vượt quá giới hạn 15 MB cho mỗi lượt chấm nháp.",
+        },
+        { status: 400 },
+      );
+    }
+  }
+
   try {
-    const imageParts = await Promise.all(
-      imageInputs.map((input) => loadImagePart(input)),
-    );
+    // Load sequentially so we enforce the 15 MB cumulative memory cap before downloading more files
+    const imageParts: GeminiInputPart[] = [];
+    let totalLoadedBytes = 0;
+    for (const input of imageInputs) {
+      const loaded = await loadImagePartWithMeta(input);
+      totalLoadedBytes += loaded.byteLength;
+      if (totalLoadedBytes > MAX_TOTAL_IMAGE_BYTES) {
+        return NextResponse.json(
+          {
+            error:
+              "Tổng dung lượng ảnh bài làm vượt quá giới hạn 15 MB cho mỗi lượt chấm nháp.",
+          },
+          { status: 400 },
+        );
+      }
+      imageParts.push(loaded.part);
+    }
 
     const rubricParts = [
       `ĐỀ BÀI (Điểm tối đa: ${maxPoints}):\n${questionStem}`,

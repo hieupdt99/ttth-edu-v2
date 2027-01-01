@@ -36,7 +36,7 @@ export async function GET(
   const { data: submission, error: subError } = await admin
     .from("exam_submissions")
     .select(
-      "id, exam_id, student_id, attempt_number, status, answers, auto_score, essay_score, total_score, essay_grades, tab_switch_count, total_away_seconds, auto_submit_reason, focus_logs, essay_images_cleaned, started_at, submitted_at, graded_at",
+      "id, exam_id, student_id, attempt_number, status, answers, auto_score, essay_score, total_score, essay_grades, tab_switch_count, total_away_seconds, auto_submit_reason, essay_images_cleaned, started_at, submitted_at, graded_at",
     )
     .eq("id", submissionId)
     .maybeSingle();
@@ -56,9 +56,9 @@ export async function GET(
     );
   }
 
+  // Bước 1: Tải thông tin đề, số lượt đã nộp và ảnh tự luận trước để xác định answersRevealed
   const [
     { data: exam },
-    { data: rawQuestions, error: qError },
     { data: rawImages },
     { count: usedAttemptsCount },
   ] = await Promise.all([
@@ -69,13 +69,6 @@ export async function GET(
       )
       .eq("id", submission.exam_id)
       .maybeSingle(),
-    admin
-      .from("exam_questions")
-      .select(
-        "id, exam_id, order_index, part_type, max_points, topic_code, difficulty, id6_code, stem, image_url, options, correct_answer, raw_solution, solution_steps",
-      )
-      .eq("exam_id", submission.exam_id)
-      .order("order_index", { ascending: true }),
     admin
       .from("essay_images")
       .select(
@@ -90,7 +83,7 @@ export async function GET(
       .eq("student_id", auth.user.id),
   ]);
 
-  if (qError || !exam) {
+  if (!exam) {
     return NextResponse.json(
       { error: "Không thể tải chi tiết đề thi của bài nộp." },
       { status: 500 },
@@ -128,20 +121,80 @@ export async function GET(
     }
   }
 
-  // Tạo Signed URL cho ảnh tự luận nếu chưa dọn dẹp
-  const imageRows = rawImages ?? [];
-  const signedUrlMap = new Map<string, string>();
-  if (!submission.essay_images_cleaned && imageRows.length > 0) {
-    const paths = imageRows.map((img) => img.storage_path);
-    const { data: signedList } = await admin.storage
-      .from("essay-submissions")
-      .createSignedUrls(paths, SIGNED_URL_EXPIRES_SECONDS);
+  // Bước 2: Chỉ truy vấn correct_answer, raw_solution, solution_steps khi answersRevealed === true;
+  // chạy song song với tạo Signed URL ảnh tự luận để không tăng độ trễ.
+  type SubmissionQuestionRow = {
+    id: string;
+    exam_id: string;
+    order_index: number;
+    part_type: string;
+    max_points: number;
+    topic_code: string | null;
+    difficulty: string | null;
+    id6_code: string | null;
+    stem: string;
+    image_url: string | null;
+    options: unknown;
+    correct_answer: string | null;
+    raw_solution: string | null;
+    solution_steps: unknown;
+  };
 
-    if (signedList) {
-      for (const item of signedList) {
-        if (item.path && item.signedUrl) {
-          signedUrlMap.set(item.path, item.signedUrl);
-        }
+  const imageRows = rawImages ?? [];
+
+  const [questionsResult, signedBatchResult] = await Promise.all([
+    answersRevealed
+      ? admin
+          .from("exam_questions")
+          .select(
+            "id, exam_id, order_index, part_type, max_points, topic_code, difficulty, id6_code, stem, image_url, options, correct_answer, raw_solution, solution_steps",
+          )
+          .eq("exam_id", submission.exam_id)
+          .order("order_index", { ascending: true })
+          .then(({ data, error }) => ({
+            rows: (data ?? []) as SubmissionQuestionRow[],
+            error,
+          }))
+      : admin
+          .from("exam_questions")
+          .select(
+            "id, exam_id, order_index, part_type, max_points, topic_code, difficulty, id6_code, stem, image_url, options",
+          )
+          .eq("exam_id", submission.exam_id)
+          .order("order_index", { ascending: true })
+          .then(({ data, error }) => ({
+            rows: (data ?? []).map((row) => ({
+              ...row,
+              correct_answer: null,
+              raw_solution: null,
+              solution_steps: [],
+            })) as SubmissionQuestionRow[],
+            error,
+          })),
+    !submission.essay_images_cleaned && imageRows.length > 0
+      ? admin.storage
+          .from("essay-submissions")
+          .createSignedUrls(
+            imageRows.map((img) => img.storage_path),
+            SIGNED_URL_EXPIRES_SECONDS,
+          )
+      : Promise.resolve({ data: null }),
+  ]);
+
+  if (questionsResult.error) {
+    return NextResponse.json(
+      { error: "Không thể tải chi tiết đề thi của bài nộp." },
+      { status: 500 },
+    );
+  }
+
+  const rawQuestions = questionsResult.rows;
+
+  const signedUrlMap = new Map<string, string>();
+  if (signedBatchResult.data) {
+    for (const item of signedBatchResult.data) {
+      if (item.path && item.signedUrl) {
+        signedUrlMap.set(item.path, item.signedUrl);
       }
     }
   }
@@ -160,10 +213,12 @@ export async function GET(
       ? (submission.essay_grades as Record<string, unknown>)
       : {};
 
-  const questions = (rawQuestions ?? []).map((q) => {
+  const questions = rawQuestions.map((q) => {
     const maxPoints = Number(q.max_points);
     const studentRawAnswer = answersMap[q.id];
-    const solutionSteps = normalizeSolutionSteps(q.solution_steps);
+    const solutionSteps = answersRevealed
+      ? normalizeSolutionSteps(q.solution_steps)
+      : [];
 
     if (q.part_type === "mcq") {
       const graded = gradeMcq(studentRawAnswer, q.correct_answer, maxPoints);
@@ -180,8 +235,8 @@ export async function GET(
         options: toMcqOptions(q.options),
         correct_answer: answersRevealed ? graded.normalizedCorrect : null,
         student_answer: graded.normalizedStudent,
-        earned_score: graded.score,
-        is_correct: graded.isCorrect,
+        earned_score: answersRevealed ? graded.score : null,
+        is_correct: answersRevealed ? graded.isCorrect : null,
         is_answered: graded.normalizedStudent !== null,
         raw_solution: answersRevealed ? q.raw_solution : null,
         solution_steps: answersRevealed ? solutionSteps : [],
@@ -207,10 +262,12 @@ export async function GET(
           : toStudentSafeTrueFalseOptions(q.options),
         correct_answer: null,
         student_answer: graded.sanitizedAnswer,
-        earned_score: graded.score,
-        is_correct: graded.isFullyCorrect,
+        earned_score: answersRevealed ? graded.score : null,
+        is_correct: answersRevealed ? graded.isFullyCorrect : null,
         is_answered: isAnswered,
-        true_false_correct_count: graded.correctCount,
+        true_false_correct_count: answersRevealed
+          ? graded.correctCount
+          : undefined,
         true_false_total_count: graded.totalCount,
         true_false_details: answersRevealed ? graded.items : undefined,
         raw_solution: answersRevealed ? q.raw_solution : null,
@@ -237,8 +294,8 @@ export async function GET(
         options: null,
         correct_answer: answersRevealed ? graded.normalizedCorrect : null,
         student_answer: graded.normalizedStudent || null,
-        earned_score: graded.score,
-        is_correct: graded.isCorrect,
+        earned_score: answersRevealed ? graded.score : null,
+        is_correct: answersRevealed ? graded.isCorrect : null,
         is_answered: Boolean(graded.normalizedStudent),
         raw_solution: answersRevealed ? q.raw_solution : null,
         solution_steps: answersRevealed ? solutionSteps : [],

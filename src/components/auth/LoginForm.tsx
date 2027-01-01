@@ -3,6 +3,10 @@
 import { useState, type FormEvent } from "react";
 import { useRouter } from "next/navigation";
 import { AlertCircle, Eye, EyeOff, Loader2, LogIn } from "lucide-react";
+import {
+  MAX_LOGIN_IDENTIFIER_LENGTH,
+  MAX_LOGIN_PASSWORD_LENGTH,
+} from "@/lib/username";
 
 interface LoginFormProps {
   initialError?: string | null;
@@ -80,6 +84,7 @@ export function LoginForm({ initialError }: LoginFormProps) {
           name="identifier"
           type="text"
           autoComplete="username"
+          maxLength={MAX_LOGIN_IDENTIFIER_LENGTH}
           value={identifier}
           onChange={(e) => setIdentifier(e.target.value)}
           placeholder="Ví dụ: hs12a01 hoặc gv@ttth.edu.vn"
@@ -101,6 +106,7 @@ export function LoginForm({ initialError }: LoginFormProps) {
             name="password"
             type={showPassword ? "text" : "password"}
             autoComplete="current-password"
+            maxLength={MAX_LOGIN_PASSWORD_LENGTH}
             value={password}
             onChange={(e) => setPassword(e.target.value)}
             placeholder="Nhập mật khẩu"

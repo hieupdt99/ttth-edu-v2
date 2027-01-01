@@ -1,4 +1,6 @@
 export const USERNAME_REGEX = /^[a-z0-9][a-z0-9._-]{1,49}$/;
+export const MAX_LOGIN_IDENTIFIER_LENGTH = 120;
+export const MAX_LOGIN_PASSWORD_LENGTH = 128;
 
 export function normalizeUsername(raw: string): string {
   return raw.trim().toLowerCase();

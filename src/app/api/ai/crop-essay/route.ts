@@ -5,11 +5,18 @@ import {
   runStructuredInteraction,
   toVietnameseAiError,
 } from "@/lib/ai/gemini";
+import {
+  readJsonBodyWithLimit,
+  verifyEssayStoragePathsExist,
+} from "@/lib/ai/validation";
 
 export const runtime = "nodejs";
 export const maxDuration = 60;
 
 const MIN_BOX_SPAN = 10;
+const MAX_BODY_BYTES = 4 * 1024 * 1024; // 4 MB
+const MAX_QUESTION_LABELS = 20;
+const MAX_LABEL_LENGTH = 100;
 
 interface AiCropBox {
   label: string;
@@ -114,15 +121,13 @@ export async function POST(req: NextRequest) {
   const auth = await requireTeacher();
   if (!auth.ok) return auth.response;
 
-  let body: unknown;
-  try {
-    body = await req.json();
-  } catch {
-    return NextResponse.json(
-      { error: "Dữ liệu yêu cầu không đúng định dạng JSON." },
-      { status: 400 },
-    );
-  }
+  const bodyResult = await readJsonBodyWithLimit(
+    req,
+    MAX_BODY_BYTES,
+    "Dung lượng dữ liệu cắt ảnh vượt quá giới hạn 4 MB.",
+  );
+  if (!bodyResult.ok) return bodyResult.response;
+  const body = bodyResult.data;
 
   if (!body || typeof body !== "object") {
     return NextResponse.json(
@@ -138,12 +143,60 @@ export async function POST(req: NextRequest) {
     questionLabels?: unknown;
   };
 
-  const questionLabels = Array.isArray(payload.questionLabels)
-    ? payload.questionLabels
-        .filter((l): l is string => typeof l === "string")
-        .map((l) => l.trim())
-        .filter(Boolean)
-    : [];
+  if (
+    payload.questionLabels !== undefined &&
+    !Array.isArray(payload.questionLabels)
+  ) {
+    return NextResponse.json(
+      { error: "Danh sách nhãn `questionLabels` không hợp lệ." },
+      { status: 400 },
+    );
+  }
+
+  if (
+    Array.isArray(payload.questionLabels) &&
+    payload.questionLabels.length > MAX_QUESTION_LABELS
+  ) {
+    return NextResponse.json(
+      {
+        error: `Chỉ hỗ trợ tối đa ${MAX_QUESTION_LABELS} nhãn câu hỏi.`,
+      },
+      { status: 400 },
+    );
+  }
+
+  const questionLabels: string[] = [];
+  if (Array.isArray(payload.questionLabels)) {
+    for (const item of payload.questionLabels) {
+      if (typeof item !== "string") continue;
+      const trimmed = item.trim();
+      if (!trimmed) continue;
+      if (trimmed.length > MAX_LABEL_LENGTH) {
+        return NextResponse.json(
+          {
+            error: `Mỗi nhãn câu hỏi tối đa ${MAX_LABEL_LENGTH} ký tự.`,
+          },
+          { status: 400 },
+        );
+      }
+      questionLabels.push(trimmed);
+    }
+  }
+
+  const storagePath =
+    typeof payload.storagePath === "string"
+      ? payload.storagePath.trim()
+      : undefined;
+
+  if (storagePath) {
+    const verifyRes = await verifyEssayStoragePathsExist([storagePath]);
+    if (!verifyRes.ok) {
+      return NextResponse.json(
+        { error: verifyRes.error },
+        { status: verifyRes.status },
+      );
+    }
+  }
 
   try {
     const imagePart = await loadImagePart({
@@ -153,10 +206,7 @@ export async function POST(req: NextRequest) {
           : undefined,
       mimeType:
         typeof payload.mimeType === "string" ? payload.mimeType : undefined,
-      storagePath:
-        typeof payload.storagePath === "string"
-          ? payload.storagePath
-          : undefined,
+      storagePath,
     });
 
     const promptText =

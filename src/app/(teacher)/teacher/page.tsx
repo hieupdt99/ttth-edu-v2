@@ -13,15 +13,15 @@ export default async function TeacherDashboardPage() {
     { count: pendingCount },
     { data: storageRows },
   ] = await Promise.all([
-    supabase.from("classes").select("*", { count: "exact", head: true }),
+    supabase.from("classes").select("id", { count: "exact", head: true }),
     supabase
       .from("profiles")
-      .select("*", { count: "exact", head: true })
+      .select("id", { count: "exact", head: true })
       .eq("role", "student"),
-    supabase.from("mock_exams").select("*", { count: "exact", head: true }),
+    supabase.from("mock_exams").select("id", { count: "exact", head: true }),
     supabase
       .from("exam_submissions")
-      .select("*", { count: "exact", head: true })
+      .select("id", { count: "exact", head: true })
       .eq("status", "pending_essay"),
     supabase.from("essay_images").select("file_size_bytes"),
   ]);

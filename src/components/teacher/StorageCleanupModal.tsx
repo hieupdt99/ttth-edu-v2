@@ -12,6 +12,11 @@ interface StorageStats {
   gradedImageCount: number;
   gradedBytes: number;
   gradedSubmissionsWithImagesCount: number;
+  orphanImageCount?: number;
+  orphanBytes?: number;
+  activeDraftImageCount?: number;
+  activeDraftBytes?: number;
+  orphanMinAgeMinutes?: number;
 }
 
 interface StorageCleanupModalProps {
@@ -27,14 +32,18 @@ export function StorageCleanupModal({
 }: StorageCleanupModalProps) {
   const [stats, setStats] = useState<StorageStats | null>(null);
   const [loading, setLoading] = useState(false);
-  const [mode, setMode] = useState<"30" | "60" | "custom" | "all">("30");
+  const [mode, setMode] = useState<"30" | "60" | "custom" | "all" | "orphans">(
+    "30",
+  );
   const [customDays, setCustomDays] = useState("14");
   const [running, setRunning] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [result, setResult] = useState<{
+    mode?: string;
     deletedImages: number;
     freedBytes: number;
     cleanedSubmissions: number;
+    hasMore?: boolean;
   } | null>(null);
 
   async function fetchStats() {
@@ -73,17 +82,19 @@ export function StorageCleanupModal({
     setResult(null);
 
     const payload =
-      mode === "all"
-        ? { mode: "all_graded" }
-        : {
-            mode: "days",
-            olderThanDays:
-              mode === "30"
-                ? 30
-                : mode === "60"
-                  ? 60
-                  : Math.max(0, Number(customDays) || 0),
-          };
+      mode === "orphans"
+        ? { mode: "orphans" }
+        : mode === "all"
+          ? { mode: "all_graded" }
+          : {
+              mode: "days",
+              olderThanDays:
+                mode === "30"
+                  ? 30
+                  : mode === "60"
+                    ? 60
+                    : Math.max(0, Number(customDays) || 0),
+            };
 
     try {
       const res = await fetch("/api/teacher/storage/cleanup", {
@@ -92,9 +103,11 @@ export function StorageCleanupModal({
         body: JSON.stringify(payload),
       });
       const data = (await res.json()) as {
+        mode?: string;
         deletedImages?: number;
         freedBytes?: number;
         cleanedSubmissions?: number;
+        hasMore?: boolean;
         error?: string;
       };
       if (!res.ok) {
@@ -102,9 +115,11 @@ export function StorageCleanupModal({
         return;
       }
       setResult({
+        mode: data.mode ?? (mode === "orphans" ? "orphans" : "graded"),
         deletedImages: data.deletedImages ?? 0,
         freedBytes: data.freedBytes ?? 0,
         cleanedSubmissions: data.cleanedSubmissions ?? 0,
+        hasMore: Boolean(data.hasMore),
       });
       await fetchStats();
       onCleaned?.();
@@ -181,7 +196,7 @@ export function StorageCleanupModal({
               </div>
               <div className="mt-3 flex flex-wrap items-center justify-between gap-2 text-xs text-muted-foreground">
                 <span>
-                  Tổng ảnh:{" "}
+                  Ảnh bài nộp:{" "}
                   <strong className="font-mono tabular-nums text-foreground">
                     {stats.imageCount}
                   </strong>
@@ -195,16 +210,45 @@ export function StorageCleanupModal({
                   {stats.gradedSubmissionsWithImagesCount} bài)
                 </span>
               </div>
+              <div className="mt-1.5 flex flex-wrap items-center justify-between gap-2 border-t border-border/60 pt-2 text-xs text-muted-foreground">
+                <span>
+                  Tệp mồ côi có thể dọn:{" "}
+                  <strong className="font-mono tabular-nums text-foreground">
+                    {stats.orphanImageCount ?? 0}
+                  </strong>{" "}
+                  ({formatBytes(stats.orphanBytes ?? 0)})
+                </span>
+                {(stats.activeDraftImageCount ?? 0) > 0 && (
+                  <span className="text-secondary">
+                    Đang bảo vệ{" "}
+                    <strong className="font-mono tabular-nums">
+                      {stats.activeDraftImageCount}
+                    </strong>{" "}
+                    ảnh đang làm bài
+                  </span>
+                )}
+              </div>
             </div>
           ) : null}
 
           <div className="flex items-start gap-2.5 rounded-lg border border-warning/30 bg-warning-soft px-3.5 py-2.5 text-xs text-warning">
             <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
-            <span>
-              Chỉ xóa file ảnh bài tự luận của những bài <strong>đã chấm xong</strong>{" "}
-              trên Supabase Storage. Điểm số, nhận xét giáo viên và đáp án được giữ
-              nguyên 100%.
-            </span>
+            {mode === "orphans" ? (
+              <span>
+                Chỉ xóa tệp nằm trên Supabase Storage <strong>không gắn bài nộp nào</strong>,
+                không thuộc phiên đang thi và đã cũ hơn{" "}
+                <strong className="font-mono tabular-nums">
+                  {stats?.orphanMinAgeMinutes ?? 30}
+                </strong>{" "}
+                phút. Tuyệt đối không xóa ảnh học sinh đang làm bài.
+              </span>
+            ) : (
+              <span>
+                Chỉ xóa file ảnh bài tự luận của những bài <strong>đã chấm xong</strong>{" "}
+                trên Supabase Storage. Điểm số, nhận xét giáo viên và đáp án được giữ
+                nguyên 100%.
+              </span>
+            )}
           </div>
 
           <div className="space-y-2">
@@ -231,6 +275,21 @@ export function StorageCleanupModal({
                   {opt.label}
                 </button>
               ))}
+              <button
+                type="button"
+                onClick={() => setMode("orphans")}
+                className={`col-span-2 flex items-center justify-between gap-2 rounded-lg border px-3 py-2 text-left text-xs font-medium transition-colors ${
+                  mode === "orphans"
+                    ? "border-secondary bg-primary-soft text-primary"
+                    : "border-border bg-card text-foreground hover:bg-muted"
+                }`}
+              >
+                <span>Tệp ảnh mồ côi (ảnh rác không thuộc bài nộp)</span>
+                <span className="font-mono tabular-nums text-muted-foreground">
+                  {stats?.orphanImageCount ?? 0} tệp ·{" "}
+                  {formatBytes(stats?.orphanBytes ?? 0)}
+                </span>
+              </button>
             </div>
 
             {mode === "custom" && (
@@ -264,14 +323,28 @@ export function StorageCleanupModal({
           {result && (
             <div className="flex items-center gap-2 rounded-lg border border-success/30 bg-success-soft px-3 py-2.5 text-xs text-success">
               <CheckCircle2 className="h-4 w-4 shrink-0" aria-hidden="true" />
-              <span>
-                Đã xóa <strong>{result.deletedImages}</strong> ảnh từ{" "}
-                <strong>{result.cleanedSubmissions}</strong> bài nộp, giải phóng{" "}
-                <strong className="font-mono tabular-nums">
-                  {formatBytes(result.freedBytes)}
-                </strong>
-                .
-              </span>
+              {result.mode === "orphans" ? (
+                <span>
+                  Đã xóa <strong>{result.deletedImages}</strong> tệp ảnh mồ côi,
+                  giải phóng{" "}
+                  <strong className="font-mono tabular-nums">
+                    {formatBytes(result.freedBytes)}
+                  </strong>
+                  .
+                  {result.hasMore
+                    ? " Vẫn còn thêm tệp mồ côi, bấm xác nhận lần nữa để dọn tiếp."
+                    : ""}
+                </span>
+              ) : (
+                <span>
+                  Đã xóa <strong>{result.deletedImages}</strong> ảnh từ{" "}
+                  <strong>{result.cleanedSubmissions}</strong> bài nộp, giải phóng{" "}
+                  <strong className="font-mono tabular-nums">
+                    {formatBytes(result.freedBytes)}
+                  </strong>
+                  .
+                </span>
+              )}
             </div>
           )}
         </div>

@@ -6,6 +6,12 @@ import {
 } from "@google/genai";
 import { createAdminClient } from "@/lib/supabase/admin";
 import { repairLatexDeep } from "@/lib/latex/repair";
+import {
+  detectImageMimeFromBytes,
+  normalizeDeclaredImageMime,
+  type DetectedImageMime,
+} from "@/lib/file-signature";
+import { isSafeStoragePath } from "@/lib/ai/validation";
 
 export const LATEX_JSON_ESCAPE_RULE =
   "Khi xuất chuỗi JSON chứa LaTeX, MỌI dấu `\\` BẮT BUỘC phải escape đôi thành `\\\\` (ví dụ: `\\\\neq`, `\\\\ne`, `\\\\frac`, `\\\\dfrac`, `\\\\text`, `\\\\times`, `\\\\right`, `\\\\left`, `\\\\begin{aligned}`, `\\\\Leftrightarrow`). Giữ nguyên 100% biểu thức Toán gốc, tuyệt đối không bịa macro lạ.";
@@ -17,15 +23,7 @@ const MAX_RETRIES_PER_MODEL = 2;
 const RETRY_DELAY_MS = 2000;
 const MAX_IMAGE_BYTES = 10 * 1024 * 1024; // 10 MB (Storage downloads)
 const MAX_BASE64_IMAGE_BYTES = 3 * 1024 * 1024; // 3 MB (Vercel 4.5 MB body safety)
-
-const ALLOWED_IMAGE_MIME_TYPES = new Set([
-  "image/webp",
-  "image/jpeg",
-  "image/png",
-  "image/heic",
-  "image/heif",
-  "image/gif",
-]);
+const BASE64_PATTERN = /^[A-Za-z0-9+/]+={0,2}$/;
 
 export type GeminiInputPart = TextContent | ImageContent;
 
@@ -304,25 +302,28 @@ export async function runStructuredInteraction<T>(
   throw new AiServiceError(mapped.message, mapped.status);
 }
 
-function normalizeMimeType(
+export interface LoadedImagePartResult {
+  part: ImageContent;
+  byteLength: number;
+}
+
+export function normalizeMimeType(
   rawMime: string | undefined,
   fallbackPath?: string,
-): string {
-  const cleaned = rawMime?.split(";")[0]?.trim().toLowerCase();
-  if (cleaned === "image/jpg") return "image/jpeg";
-  if (cleaned && ALLOWED_IMAGE_MIME_TYPES.has(cleaned)) return cleaned;
+): DetectedImageMime | null {
+  if (rawMime !== undefined && rawMime.trim() !== "") {
+    return normalizeDeclaredImageMime(rawMime);
+  }
 
   if (fallbackPath) {
     const lower = fallbackPath.toLowerCase();
     if (lower.endsWith(".webp")) return "image/webp";
     if (lower.endsWith(".png")) return "image/png";
     if (lower.endsWith(".jpg") || lower.endsWith(".jpeg")) return "image/jpeg";
-    if (lower.endsWith(".heic")) return "image/heic";
-    if (lower.endsWith(".heif")) return "image/heif";
     if (lower.endsWith(".gif")) return "image/gif";
   }
 
-  return "image/jpeg";
+  return null;
 }
 
 function estimateBase64Bytes(base64: string): number {
@@ -330,23 +331,21 @@ function estimateBase64Bytes(base64: string): number {
   return Math.floor((base64.length * 3) / 4) - padding;
 }
 
-function isSafeStoragePath(storagePath: string): boolean {
-  const trimmed = storagePath.trim();
-  if (!trimmed || trimmed.startsWith("/") || trimmed.includes("\\")) {
-    return false;
-  }
-  const parts = trimmed.split("/");
-  return parts.every((part) => part.length > 0 && part !== "." && part !== "..");
-}
-
-export async function loadImagePart(
+export async function loadImagePartWithMeta(
   input: EssayImageInput,
-): Promise<ImageContent> {
+): Promise<LoadedImagePartResult> {
   // Prefer storagePath when provided to keep request payloads small on Vercel
   const storagePath = input.storagePath?.trim();
   if (storagePath) {
     if (!isSafeStoragePath(storagePath)) {
       throw new AiServiceError("Đường dẫn ảnh bài làm không hợp lệ.", 400);
+    }
+
+    if (input.mimeType !== undefined && input.mimeType.trim() !== "") {
+      const declaredMime = normalizeMimeType(input.mimeType);
+      if (!declaredMime) {
+        throw new AiServiceError("Định dạng ảnh không được hỗ trợ.", 400);
+      }
     }
 
     const admin = createAdminClient();
@@ -361,18 +360,37 @@ export async function loadImagePart(
       );
     }
 
-    if (blob.size > MAX_IMAGE_BYTES) {
-      throw new AiServiceError("Kích thước ảnh bài làm vượt quá giới hạn 10 MB.", 400);
+    if (blob.size <= 0 || blob.size > MAX_IMAGE_BYTES) {
+      throw new AiServiceError(
+        "Kích thước ảnh bài làm không hợp lệ hoặc vượt quá giới hạn 10 MB.",
+        400,
+      );
     }
 
     const arrayBuffer = await blob.arrayBuffer();
-    const base64 = Buffer.from(arrayBuffer).toString("base64");
-    const mimeType = normalizeMimeType(blob.type || input.mimeType, storagePath);
+    const buffer = Buffer.from(arrayBuffer);
+    if (buffer.byteLength <= 0 || buffer.byteLength > MAX_IMAGE_BYTES) {
+      throw new AiServiceError(
+        "Kích thước ảnh bài làm không hợp lệ hoặc vượt quá giới hạn 10 MB.",
+        400,
+      );
+    }
+
+    const sniffedMime = detectImageMimeFromBytes(buffer);
+    if (!sniffedMime) {
+      throw new AiServiceError(
+        "Tệp ảnh bài làm không hợp lệ. Chỉ hỗ trợ PNG, JPG, WEBP hoặc GIF.",
+        400,
+      );
+    }
 
     return {
-      type: "image",
-      mime_type: mimeType,
-      data: base64,
+      part: {
+        type: "image",
+        mime_type: sniffedMime,
+        data: buffer.toString("base64"),
+      },
+      byteLength: buffer.byteLength,
     };
   }
 
@@ -387,8 +405,16 @@ export async function loadImagePart(
       data = dataUrlMatch[2];
     }
 
+    let declaredMime: DetectedImageMime | null = null;
+    if (detectedMime !== undefined && detectedMime.trim() !== "") {
+      declaredMime = normalizeMimeType(detectedMime);
+      if (!declaredMime) {
+        throw new AiServiceError("Định dạng ảnh không được hỗ trợ.", 400);
+      }
+    }
+
     data = data.replace(/\s+/g, "");
-    if (!data) {
+    if (!data || !BASE64_PATTERN.test(data)) {
       throw new AiServiceError("Dữ liệu ảnh base64 không hợp lệ.", 400);
     }
     if (estimateBase64Bytes(data) > MAX_BASE64_IMAGE_BYTES) {
@@ -398,15 +424,36 @@ export async function loadImagePart(
       );
     }
 
-    const mimeType = normalizeMimeType(detectedMime);
-    if (!ALLOWED_IMAGE_MIME_TYPES.has(mimeType)) {
-      throw new AiServiceError("Định dạng ảnh không được hỗ trợ.", 400);
+    const buffer = Buffer.from(data, "base64");
+    if (buffer.byteLength <= 0 || buffer.byteLength > MAX_BASE64_IMAGE_BYTES) {
+      throw new AiServiceError(
+        "Kích thước ảnh base64 không hợp lệ hoặc vượt quá giới hạn 3 MB.",
+        400,
+      );
+    }
+
+    const sniffedMime = detectImageMimeFromBytes(buffer);
+    if (!sniffedMime) {
+      throw new AiServiceError(
+        "Dữ liệu ảnh không hợp lệ. Chỉ hỗ trợ PNG, JPG, WEBP hoặc GIF.",
+        400,
+      );
+    }
+
+    if (declaredMime && declaredMime !== sniffedMime) {
+      throw new AiServiceError(
+        "Định dạng ảnh không khớp với nội dung thực tế.",
+        400,
+      );
     }
 
     return {
-      type: "image",
-      mime_type: mimeType,
-      data,
+      part: {
+        type: "image",
+        mime_type: sniffedMime,
+        data,
+      },
+      byteLength: buffer.byteLength,
     };
   }
 
@@ -414,4 +461,11 @@ export async function loadImagePart(
     "Thiếu dữ liệu ảnh (imageBase64 hoặc storagePath).",
     400,
   );
+}
+
+export async function loadImagePart(
+  input: EssayImageInput,
+): Promise<ImageContent> {
+  const { part } = await loadImagePartWithMeta(input);
+  return part;
 }

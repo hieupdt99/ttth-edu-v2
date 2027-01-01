@@ -2,37 +2,63 @@ import { NextResponse } from "next/server";
 import { requireTeacher } from "../../_auth";
 import { createAdminClient } from "@/lib/supabase/admin";
 
+export const dynamic = "force-dynamic";
+
 const ONE_GB_BYTES = 1024 * 1024 * 1024;
+const DEFAULT_ORPHAN_MIN_AGE_MINUTES = 30;
+const MIN_ORPHAN_AGE_MINUTES = 15;
+const MAX_ORPHAN_AGE_MINUTES = 10_080; // 7 days
+const ORPHAN_BATCH_LIMIT = 500;
 
 export async function GET() {
   const auth = await requireTeacher();
   if (!auth.ok) return auth.response;
 
   const admin = createAdminClient();
-  const [{ data: images }, { data: gradedSubs }] = await Promise.all([
+  const [
+    { data: images },
+    { data: gradedSubs },
+    { data: overviewRows, error: overviewError },
+  ] = await Promise.all([
     admin.from("essay_images").select("submission_id, file_size_bytes"),
     admin
       .from("exam_submissions")
       .select("id")
       .eq("status", "graded")
       .eq("essay_images_cleaned", false),
+    admin.rpc("get_essay_storage_overview", {
+      p_min_age_minutes: DEFAULT_ORPHAN_MIN_AGE_MINUTES,
+    }),
   ]);
+
+  if (overviewError) {
+    console.error("[storage/cleanup] get_essay_storage_overview error:", overviewError);
+  }
 
   const gradedSet = new Set((gradedSubs ?? []).map((s) => s.id));
   const gradedSubsWithImages = new Set<string>();
-  let usedBytes = 0;
+  let dbUsedBytes = 0;
   let gradedBytes = 0;
   let gradedImageCount = 0;
 
   for (const img of images ?? []) {
     const size = img.file_size_bytes ?? 0;
-    usedBytes += size;
+    dbUsedBytes += size;
     if (gradedSet.has(img.submission_id)) {
       gradedSubsWithImages.add(img.submission_id);
       gradedBytes += size;
       gradedImageCount += 1;
     }
   }
+
+  const overview = Array.isArray(overviewRows) ? overviewRows[0] : null;
+  const storageObjectCount = Number(overview?.total_storage_objects ?? 0);
+  const storageUsedBytes = Number(overview?.total_storage_bytes ?? 0);
+  const orphanImageCount = Number(overview?.orphan_count ?? 0);
+  const orphanBytes = Number(overview?.orphan_bytes ?? 0);
+  const activeDraftImageCount = Number(overview?.active_draft_count ?? 0);
+  const activeDraftBytes = Number(overview?.active_draft_bytes ?? 0);
+  const usedBytes = Math.max(dbUsedBytes, storageUsedBytes);
 
   return NextResponse.json({
     usedBytes,
@@ -41,6 +67,13 @@ export async function GET() {
     gradedImageCount,
     gradedBytes,
     gradedSubmissionsWithImagesCount: gradedSubsWithImages.size,
+    storageObjectCount,
+    storageUsedBytes,
+    orphanImageCount,
+    orphanBytes,
+    activeDraftImageCount,
+    activeDraftBytes,
+    orphanMinAgeMinutes: DEFAULT_ORPHAN_MIN_AGE_MINUTES,
   });
 }
 
@@ -48,9 +81,19 @@ export async function POST(request: Request) {
   const auth = await requireTeacher();
   if (!auth.ok) return auth.response;
 
-  let body: { mode?: unknown; olderThanDays?: unknown };
+  let body: {
+    mode?: unknown;
+    olderThanDays?: unknown;
+    minAgeMinutes?: unknown;
+    dryRun?: unknown;
+  };
   try {
-    body = (await request.json()) as { mode?: unknown; olderThanDays?: unknown };
+    body = (await request.json()) as {
+      mode?: unknown;
+      olderThanDays?: unknown;
+      minAgeMinutes?: unknown;
+      dryRun?: unknown;
+    };
   } catch {
     return NextResponse.json(
       { error: "Dữ liệu yêu cầu dọn dẹp không hợp lệ." },
@@ -58,13 +101,118 @@ export async function POST(request: Request) {
     );
   }
 
-  const mode = body.mode === "all_graded" ? "all_graded" : "days";
+  const mode =
+    body.mode === "orphans"
+      ? "orphans"
+      : body.mode === "all_graded"
+        ? "all_graded"
+        : "days";
+
+  const admin = createAdminClient();
+
+  if (mode === "orphans") {
+    const minAgeMinutes =
+      typeof body.minAgeMinutes === "number" &&
+      Number.isFinite(body.minAgeMinutes)
+        ? Math.min(
+            MAX_ORPHAN_AGE_MINUTES,
+            Math.max(MIN_ORPHAN_AGE_MINUTES, Math.floor(body.minAgeMinutes)),
+          )
+        : DEFAULT_ORPHAN_MIN_AGE_MINUTES;
+    const dryRun = body.dryRun === true;
+
+    const { data: orphanRows, error: orphanError } = await admin.rpc(
+      "list_orphan_essay_objects",
+      {
+        p_min_age_minutes: minAgeMinutes,
+        p_limit: ORPHAN_BATCH_LIMIT + 1,
+      },
+    );
+
+    if (orphanError) {
+      console.error("[storage/cleanup] list_orphan_essay_objects error:", orphanError);
+      return NextResponse.json(
+        { error: "Không thể kiểm kê tệp ảnh mồ côi trên Supabase Storage." },
+        { status: 500 },
+      );
+    }
+
+    const rawRows = orphanRows ?? [];
+    const hasMore = rawRows.length > ORPHAN_BATCH_LIMIT;
+    const batch = hasMore ? rawRows.slice(0, ORPHAN_BATCH_LIMIT) : rawRows;
+
+    if (batch.length === 0) {
+      return NextResponse.json({
+        mode: "orphans",
+        deletedImages: 0,
+        freedBytes: 0,
+        cleanedSubmissions: 0,
+        hasMore: false,
+        dryRun,
+      });
+    }
+
+    if (dryRun) {
+      const candidateBytes = batch.reduce(
+        (sum, row) => sum + Number(row.file_size_bytes ?? 0),
+        0,
+      );
+      return NextResponse.json({
+        mode: "orphans",
+        deletedImages: 0,
+        freedBytes: 0,
+        cleanedSubmissions: 0,
+        candidateOrphans: batch.length,
+        candidateBytes,
+        hasMore,
+        dryRun: true,
+      });
+    }
+
+    let deletedImages = 0;
+    let freedBytes = 0;
+
+    for (let i = 0; i < batch.length; i += 100) {
+      const chunk = batch.slice(i, i + 100);
+      const chunkPaths = chunk
+        .map((row) => row.storage_path)
+        .filter((p): p is string => typeof p === "string" && p.length > 0);
+      if (chunkPaths.length === 0) continue;
+
+      const { error: removeError } = await admin.storage
+        .from("essay-submissions")
+        .remove(chunkPaths);
+
+      if (removeError) {
+        return NextResponse.json(
+          {
+            error: "Lỗi khi xóa tệp ảnh mồ côi trên Supabase Storage.",
+            deletedImages,
+            freedBytes,
+          },
+          { status: 500 },
+        );
+      }
+
+      deletedImages += chunkPaths.length;
+      for (const row of chunk) {
+        freedBytes += Number(row.file_size_bytes ?? 0);
+      }
+    }
+
+    return NextResponse.json({
+      mode: "orphans",
+      deletedImages,
+      freedBytes,
+      cleanedSubmissions: 0,
+      hasMore,
+    });
+  }
+
   const olderThanDays =
     typeof body.olderThanDays === "number" && Number.isFinite(body.olderThanDays)
       ? Math.max(0, Math.floor(body.olderThanDays))
       : 30;
-
-  const admin = createAdminClient();
 
   const { data: candidates, error: candError } = await admin
     .from("exam_submissions")
@@ -171,6 +319,7 @@ export async function POST(request: Request) {
   }
 
   return NextResponse.json({
+    mode,
     deletedImages: rows.length,
     freedBytes,
     cleanedSubmissions: cleanedSubIds.length,

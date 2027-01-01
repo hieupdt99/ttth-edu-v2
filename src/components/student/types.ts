@@ -50,8 +50,6 @@ export interface StudentExamMeta {
   max_tab_switches: number | null;
   answer_visibility_mode?: AnswerVisibilityMode;
   answer_visibility_after_attempts?: number | null;
-  scoring_config: Record<string, unknown>;
-  published_at: string | null;
 }
 
 export interface StudentInfo {
