@@ -429,6 +429,12 @@ export type Database = {
           total_storage_objects: number;
         }[];
       };
+      get_student_essay_storage_paths: {
+        Args: {
+          p_student_id: string;
+        };
+        Returns: string[];
+      };
       list_orphan_essay_objects: {
         Args: {
           p_limit?: number;
@@ -467,6 +473,18 @@ export type Database = {
           status: string;
           submission_id: string;
           total_score: number;
+        }[];
+      };
+      sync_exam_with_questions_atomic: {
+        Args: {
+          p_exam_id: string;
+          p_exam_patch?: Json;
+          p_questions?: Json;
+          p_sync_questions?: boolean;
+        };
+        Returns: {
+          exam: Json;
+          questions: Json | null;
         }[];
       };
     };

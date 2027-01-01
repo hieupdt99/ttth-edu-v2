@@ -451,7 +451,10 @@ export function StudentsManager() {
         const res = await fetch(`/api/teacher/students/${stu.id}`, {
           method: "DELETE",
         });
-        const data = (await res.json()) as { error?: string };
+        const data = (await res.json()) as {
+          error?: string;
+          storageWarning?: string;
+        };
         if (!res.ok) {
           const msg = data.error || "Không thể xóa học sinh.";
           setError(msg);
@@ -471,6 +474,9 @@ export function StudentsManager() {
         const msg = `Đã xóa học sinh "${stu.full_name}".`;
         setNotice(msg);
         toast.success(msg);
+        if (data.storageWarning) {
+          toast.info(data.storageWarning);
+        }
       }
       setDeleteTarget(null);
     } catch {

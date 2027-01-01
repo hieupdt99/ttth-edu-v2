@@ -10,6 +10,67 @@ import { createAdminClient } from "@/lib/supabase/admin";
 
 type RouteContext = { params: Promise<{ id: string }> };
 
+const MAX_PASSWORD_LENGTH = 128;
+const STORAGE_REMOVE_CHUNK_SIZE = 100;
+
+function isAuthEmailConflictError(err: {
+  code?: string;
+  message?: string;
+  status?: number;
+}): boolean {
+  const code = (err.code ?? "").toLowerCase();
+  const msg = (err.message ?? "").toLowerCase();
+  return (
+    code === "email_exists" ||
+    code === "user_already_exists" ||
+    msg.includes("already been registered") ||
+    msg.includes("already exists") ||
+    msg.includes("duplicate key") ||
+    (err.status === 422 && msg.includes("email"))
+  );
+}
+
+async function rollbackAuthEmail(
+  admin: ReturnType<typeof createAdminClient>,
+  params: {
+    studentId: string;
+    oldEmail: string;
+    attemptedEmail: string;
+    updateError: unknown;
+  },
+): Promise<void> {
+  const { studentId, oldEmail, attemptedEmail, updateError } = params;
+  let rollbackError = (
+    await admin.auth.admin.updateUserById(studentId, {
+      email: oldEmail,
+      email_confirm: true,
+    })
+  ).error;
+
+  if (rollbackError) {
+    await new Promise((resolve) => setTimeout(resolve, 300));
+    rollbackError = (
+      await admin.auth.admin.updateUserById(studentId, {
+        email: oldEmail,
+        email_confirm: true,
+      })
+    ).error;
+  }
+
+  if (rollbackError) {
+    console.error(
+      "[teacher/students/patch] CRITICAL: Failed to rollback auth email after profiles.update failure:",
+      {
+        studentId,
+        oldEmail,
+        attemptedEmail,
+        updateError,
+        rollbackError,
+      },
+    );
+  }
+}
+
 export async function PATCH(request: Request, context: RouteContext) {
   const auth = await requireTeacher();
   if (!auth.ok) return auth.response;
@@ -65,6 +126,7 @@ export async function PATCH(request: Request, context: RouteContext) {
     is_locked?: boolean;
   } = {};
 
+  // Tiền kiểm tra & chuẩn hóa đầy đủ trước khi chạm auth.users hoặc profiles
   if (body.fullName !== undefined) {
     const fullName =
       typeof body.fullName === "string" ? body.fullName.trim() : "";
@@ -138,52 +200,145 @@ export async function PATCH(request: Request, context: RouteContext) {
 
   let newPassword: string | undefined;
   if (body.password !== undefined) {
-    if (typeof body.password !== "string" || body.password.length < 6) {
+    if (
+      typeof body.password !== "string" ||
+      body.password.length < 6 ||
+      body.password.length > MAX_PASSWORD_LENGTH
+    ) {
       return NextResponse.json(
-        { error: "Mật khẩu mới phải có tối thiểu 6 ký tự." },
+        {
+          error: `Mật khẩu mới phải có từ 6 đến ${MAX_PASSWORD_LENGTH} ký tự.`,
+        },
         { status: 400 },
       );
     }
     newPassword = body.password;
   }
 
-  if (newPassword !== undefined || newUsername !== undefined) {
-    const authUpdate: {
-      password?: string;
-      email?: string;
-      email_confirm?: boolean;
-    } = {};
-    if (newPassword !== undefined) authUpdate.password = newPassword;
-    if (newUsername !== undefined) {
-      authUpdate.email = studentUsernameToEmail(newUsername);
-      authUpdate.email_confirm = true;
-    }
+  const hasProfilePatch = Object.keys(profilePatch).length > 0;
 
-    const { error: authUpdateError } =
-      await admin.auth.admin.updateUserById(id, authUpdate);
+  if (newUsername !== undefined) {
+    // Ghi nhận chính xác oldEmail trước khi cập nhật auth.users để có thể hoàn tác an toàn
+    const { data: authUserData } = await admin.auth.admin.getUserById(id);
+    const oldEmail =
+      authUserData?.user?.email ??
+      (existing.username ? studentUsernameToEmail(existing.username) : null);
+    const newEmail = studentUsernameToEmail(newUsername);
 
-    if (authUpdateError) {
+    const { error: authEmailError } = await admin.auth.admin.updateUserById(
+      id,
+      {
+        email: newEmail,
+        email_confirm: true,
+      },
+    );
+
+    if (authEmailError) {
+      if (isAuthEmailConflictError(authEmailError)) {
+        return NextResponse.json(
+          { error: `Tài khoản "${newUsername}" đã tồn tại.` },
+          { status: 409 },
+        );
+      }
       return NextResponse.json(
         {
           error:
-            authUpdateError.message || "Không thể cập nhật thông tin đăng nhập.",
+            authEmailError.message || "Không thể cập nhật thông tin đăng nhập.",
         },
         { status: 500 },
       );
     }
-  }
 
-  if (Object.keys(profilePatch).length > 0) {
-    const { error: updateError } = await admin
-      .from("profiles")
-      .update(profilePatch)
-      .eq("id", id);
+    if (hasProfilePatch) {
+      const { error: updateError } = await admin
+        .from("profiles")
+        .update(profilePatch)
+        .eq("id", id);
 
-    if (updateError) {
-      return NextResponse.json(
-        { error: "Không thể cập nhật hồ sơ học sinh." },
-        { status: 500 },
-      );
+      if (updateError) {
+        if (oldEmail && oldEmail !== newEmail) {
+          await rollbackAuthEmail(admin, {
+            studentId: id,
+            oldEmail,
+            attemptedEmail: newEmail,
+            updateError,
+          });
+        } else {
+          console.error(
+            "[teacher/students/patch] profiles.update failed without rollback target email:",
+            { studentId: id, attemptedEmail: newEmail, updateError },
+          );
+        }
+
+        if (updateError.code === "23505") {
+          return NextResponse.json(
+            { error: `Tài khoản "${newUsername}" đã tồn tại.` },
+            { status: 409 },
+          );
+        }
+
+        return NextResponse.json(
+          { error: "Không thể cập nhật hồ sơ học sinh." },
+          { status: 500 },
+        );
+      }
+    }
+
+    // Chỉ đổi mật khẩu sau khi profiles.update đã thành công để tránh đổi mật khẩu dở dang
+    if (newPassword !== undefined) {
+      const { error: authPasswordError } =
+        await admin.auth.admin.updateUserById(id, {
+          password: newPassword,
+        });
+      if (authPasswordError) {
+        return NextResponse.json(
+          {
+            error:
+              authPasswordError.message ||
+              "Đã cập nhật hồ sơ nhưng không thể đặt lại mật khẩu.",
+          },
+          { status: 500 },
+        );
+      }
+    }
+  } else {
+    // Không đổi username: ghi profiles trước, thành công mới đổi password (nếu có)
+    if (hasProfilePatch) {
+      const { error: updateError } = await admin
+        .from("profiles")
+        .update(profilePatch)
+        .eq("id", id);
+
+      if (updateError) {
+        if (updateError.code === "23505") {
+          return NextResponse.json(
+            { error: "Thông tin học sinh bị trùng lặp." },
+            { status: 409 },
+          );
+        }
+        return NextResponse.json(
+          { error: "Không thể cập nhật hồ sơ học sinh." },
+          { status: 500 },
+        );
+      }
+    }
+
+    if (newPassword !== undefined) {
+      const { error: authPasswordError } =
+        await admin.auth.admin.updateUserById(id, {
+          password: newPassword,
+        });
+
+      if (authPasswordError) {
+        return NextResponse.json(
+          {
+            error:
+              authPasswordError.message ||
+              "Không thể cập nhật mật khẩu học sinh.",
+          },
+          { status: 500 },
+        );
+      }
     }
   }
 
@@ -243,31 +398,71 @@ export async function DELETE(_request: Request, context: RouteContext) {
     );
   }
 
-  // Also best-effort remove essay images from Storage before cascade delete
-  const { data: submissions } = await admin
-    .from("exam_submissions")
-    .select("id")
-    .eq("student_id", id);
+  // Bước 1: Gom đầy đủ mọi storage_path ảnh tự luận của học sinh qua RPC (tránh cắt 1.000 dòng PostgREST)
+  const { data: rawPaths, error: pathsError } = await admin.rpc(
+    "get_student_essay_storage_paths",
+    { p_student_id: id },
+  );
 
-  const submissionIds = (submissions ?? []).map((s) => s.id);
-  if (submissionIds.length > 0) {
-    const { data: imgs } = await admin
-      .from("essay_images")
-      .select("storage_path")
-      .in("submission_id", submissionIds);
-    const paths = (imgs ?? []).map((img) => img.storage_path).filter(Boolean);
-    if (paths.length > 0) {
-      await admin.storage.from("essay-submissions").remove(paths);
-    }
+  if (pathsError) {
+    console.error(
+      "[teacher/students/delete] get_student_essay_storage_paths error:",
+      pathsError,
+    );
+    return NextResponse.json(
+      { error: "Không thể đọc danh sách ảnh bài làm của học sinh trước khi xóa." },
+      { status: 500 },
+    );
   }
 
+  const paths = Array.isArray(rawPaths)
+    ? rawPaths.filter((p): p is string => typeof p === "string" && p.length > 0)
+    : [];
+
+  // Bước 2: Xóa auth.users TRƯỚC để Postgres cascade sạch profiles, exam_submissions, essay_images, exam_attempt_sessions
   const { error: deleteError } = await admin.auth.admin.deleteUser(id);
   if (deleteError) {
+    console.error("[teacher/students/delete] auth.admin.deleteUser error:", {
+      studentId: id,
+      error: deleteError,
+    });
     return NextResponse.json(
       { error: "Không thể xóa tài khoản học sinh." },
       { status: 500 },
     );
   }
 
-  return NextResponse.json({ ok: true });
+  // Bước 3: SAU KHI DB đã xóa thành công mới dọn Storage theo chunk tối đa 100 tệp (có retry 1 lần)
+  let storageFailedCount = 0;
+
+  for (let i = 0; i < paths.length; i += STORAGE_REMOVE_CHUNK_SIZE) {
+    const chunk = paths.slice(i, i + STORAGE_REMOVE_CHUNK_SIZE);
+    let removeError = (
+      await admin.storage.from("essay-submissions").remove(chunk)
+    ).error;
+
+    if (removeError) {
+      await new Promise((resolve) => setTimeout(resolve, 500));
+      removeError = (
+        await admin.storage.from("essay-submissions").remove(chunk)
+      ).error;
+    }
+
+    if (removeError) {
+      console.error(
+        "[teacher/students/delete] Failed to remove storage chunk after user deletion:",
+        { studentId: id, count: chunk.length, error: removeError },
+      );
+      storageFailedCount += chunk.length;
+    }
+  }
+
+  return NextResponse.json({
+    ok: true,
+    ...(storageFailedCount > 0
+      ? {
+          storageWarning: `Đã xóa tài khoản học sinh nhưng có ${storageFailedCount} tệp ảnh trên Storage gặp lỗi mạng tạm thời; có thể dọn sau qua mục Tệp ảnh mồ côi.`,
+        }
+      : {}),
+  });
 }

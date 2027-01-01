@@ -11,10 +11,15 @@ import type {
   QuestionPartType,
   ScoringConfig,
   SolutionStep,
-  TablesUpdate,
 } from "@/types/database";
 
 type RouteContext = { params: Promise<{ id: string }> };
+
+const MOCK_EXAM_SELECT_COLUMNS =
+  "id, title, source_filename, grade, duration_minutes, status, max_attempts, open_at, close_at, enable_proctoring, max_tab_switches, answer_visibility_mode, answer_visibility_after_attempts, scoring_config, created_by, published_at, created_at, updated_at";
+
+const EXAM_QUESTION_SELECT_COLUMNS =
+  "id, exam_id, order_index, part_type, max_points, topic_code, difficulty, id6_code, stem, image_url, options, correct_answer, raw_solution, solution_steps, created_at";
 
 const VALID_PARTS = new Set<QuestionPartType>([
   "mcq",
@@ -46,6 +51,42 @@ interface QuestionPatchItem {
   solution_steps?: Array<SolutionStep | string>;
 }
 
+interface NormalizedQuestionPayload {
+  id: string | null;
+  order_index: number;
+  part_type: QuestionPartType;
+  max_points: number;
+  topic_code: string | null;
+  difficulty: DifficultyLevel | null;
+  id6_code: string | null;
+  stem: string;
+  image_url: string | null;
+  options: Json | null;
+  correct_answer: string | null;
+  raw_solution: string | null;
+  solution_steps: NonNullable<Json>;
+}
+
+function parseOptionalIsoDate(
+  value: unknown,
+): { ok: true; iso: string | null } | { ok: false } {
+  if (value === null || value === "") {
+    return { ok: true, iso: null };
+  }
+  if (typeof value !== "string") {
+    return { ok: false };
+  }
+  const trimmed = value.trim();
+  if (!trimmed) {
+    return { ok: true, iso: null };
+  }
+  const parsed = new Date(trimmed);
+  if (Number.isNaN(parsed.getTime())) {
+    return { ok: false };
+  }
+  return { ok: true, iso: parsed.toISOString() };
+}
+
 export async function GET(_request: Request, context: RouteContext) {
   const auth = await requireTeacher();
   if (!auth.ok) return auth.response;
@@ -61,10 +102,14 @@ export async function GET(_request: Request, context: RouteContext) {
   const admin = createAdminClient();
   const [{ data: exam, error: examError }, { data: questions, error: qError }] =
     await Promise.all([
-      admin.from("mock_exams").select("*").eq("id", id).maybeSingle(),
+      admin
+        .from("mock_exams")
+        .select(MOCK_EXAM_SELECT_COLUMNS)
+        .eq("id", id)
+        .maybeSingle(),
       admin
         .from("exam_questions")
-        .select("*")
+        .select(EXAM_QUESTION_SELECT_COLUMNS)
         .eq("exam_id", id)
         .order("order_index", { ascending: true }),
     ]);
@@ -157,24 +202,8 @@ export async function PATCH(request: Request, context: RouteContext) {
     );
   }
 
-  const admin = createAdminClient();
   const hasQuestionsPatch = Array.isArray(body.questions);
-
-  const [{ data: existingExam }, existingQuestionsRes] = await Promise.all([
-    admin.from("mock_exams").select("*").eq("id", id).maybeSingle(),
-    hasQuestionsPatch
-      ? admin.from("exam_questions").select("id").eq("exam_id", id)
-      : Promise.resolve({ data: null }),
-  ]);
-
-  if (!existingExam) {
-    return NextResponse.json(
-      { error: "Không tìm thấy đề thi thử." },
-      { status: 404 },
-    );
-  }
-
-  const examPatch: TablesUpdate<"mock_exams"> = {};
+  const examPatch: Record<string, Json | undefined> = {};
 
   if (body.title !== undefined) {
     const title = typeof body.title === "string" ? body.title.trim() : "";
@@ -217,9 +246,6 @@ export async function PATCH(request: Request, context: RouteContext) {
       );
     }
     examPatch.status = body.status as ExamStatus;
-    if (body.status === "published" && !existingExam.published_at) {
-      examPatch.published_at = new Date().toISOString();
-    }
   }
 
   if (body.max_attempts !== undefined) {
@@ -237,28 +263,36 @@ export async function PATCH(request: Request, context: RouteContext) {
     }
   }
 
-  let nextOpenAt = existingExam.open_at;
+  let parsedOpenAt: string | null | undefined;
   if (body.open_at !== undefined) {
-    nextOpenAt =
-      typeof body.open_at === "string" && body.open_at.trim()
-        ? new Date(body.open_at).toISOString()
-        : null;
-    examPatch.open_at = nextOpenAt;
+    const parsed = parseOptionalIsoDate(body.open_at);
+    if (!parsed.ok) {
+      return NextResponse.json(
+        { error: "Thời gian mở đề không hợp lệ." },
+        { status: 400 },
+      );
+    }
+    parsedOpenAt = parsed.iso;
+    examPatch.open_at = parsed.iso;
   }
 
-  let nextCloseAt = existingExam.close_at;
+  let parsedCloseAt: string | null | undefined;
   if (body.close_at !== undefined) {
-    nextCloseAt =
-      typeof body.close_at === "string" && body.close_at.trim()
-        ? new Date(body.close_at).toISOString()
-        : null;
-    examPatch.close_at = nextCloseAt;
+    const parsed = parseOptionalIsoDate(body.close_at);
+    if (!parsed.ok) {
+      return NextResponse.json(
+        { error: "Thời gian đóng đề không hợp lệ." },
+        { status: 400 },
+      );
+    }
+    parsedCloseAt = parsed.iso;
+    examPatch.close_at = parsed.iso;
   }
 
   if (
-    nextOpenAt &&
-    nextCloseAt &&
-    new Date(nextCloseAt) <= new Date(nextOpenAt)
+    parsedOpenAt &&
+    parsedCloseAt &&
+    new Date(parsedCloseAt) <= new Date(parsedOpenAt)
   ) {
     return NextResponse.json(
       { error: "Thời gian đóng đề phải sau thời gian mở đề." },
@@ -292,7 +326,7 @@ export async function PATCH(request: Request, context: RouteContext) {
     }
   }
 
-  let nextVisibilityMode = existingExam.answer_visibility_mode as AnswerVisibilityMode;
+  let parsedVisibilityMode: AnswerVisibilityMode | undefined;
   if (body.answer_visibility_mode !== undefined) {
     if (
       !VALID_ANSWER_VISIBILITY.has(
@@ -304,17 +338,17 @@ export async function PATCH(request: Request, context: RouteContext) {
         { status: 400 },
       );
     }
-    nextVisibilityMode = body.answer_visibility_mode as AnswerVisibilityMode;
-    examPatch.answer_visibility_mode = nextVisibilityMode;
+    parsedVisibilityMode = body.answer_visibility_mode as AnswerVisibilityMode;
+    examPatch.answer_visibility_mode = parsedVisibilityMode;
   }
 
-  let nextAfterAttempts = existingExam.answer_visibility_after_attempts;
+  let parsedAfterAttempts: number | null | undefined;
   if (body.answer_visibility_after_attempts !== undefined) {
     if (
       body.answer_visibility_after_attempts === null ||
       body.answer_visibility_after_attempts === ""
     ) {
-      nextAfterAttempts = null;
+      parsedAfterAttempts = null;
     } else {
       const parsedN = Number(body.answer_visibility_after_attempts);
       if (!Number.isInteger(parsedN) || parsedN < 1) {
@@ -326,78 +360,72 @@ export async function PATCH(request: Request, context: RouteContext) {
           { status: 400 },
         );
       }
-      nextAfterAttempts = parsedN;
+      parsedAfterAttempts = parsedN;
     }
-    examPatch.answer_visibility_after_attempts = nextAfterAttempts;
+    examPatch.answer_visibility_after_attempts = parsedAfterAttempts;
   }
 
-  if (nextVisibilityMode === "after_n_attempts") {
-    if (
-      nextAfterAttempts === null ||
-      !Number.isInteger(nextAfterAttempts) ||
-      nextAfterAttempts < 1
-    ) {
-      return NextResponse.json(
-        {
-          error:
-            "Vui lòng nhập số lượt làm bài tối thiểu (>= 1) khi chọn mở đáp án sau n lượt.",
-        },
-        { status: 400 },
-      );
-    }
-    examPatch.answer_visibility_after_attempts = nextAfterAttempts;
-  } else if (
-    body.answer_visibility_mode !== undefined ||
-    body.answer_visibility_after_attempts !== undefined
+  if (
+    parsedVisibilityMode === "after_n_attempts" &&
+    parsedAfterAttempts !== undefined &&
+    (parsedAfterAttempts === null || parsedAfterAttempts < 1)
   ) {
-    examPatch.answer_visibility_after_attempts = null;
+    return NextResponse.json(
+      {
+        error:
+          "Vui lòng nhập số lượt làm bài tối thiểu (>= 1) khi chọn mở đáp án sau n lượt.",
+      },
+      { status: 400 },
+    );
   }
 
   if (body.scoring_config !== undefined) {
+    if (
+      !body.scoring_config ||
+      typeof body.scoring_config !== "object" ||
+      Array.isArray(body.scoring_config)
+    ) {
+      return NextResponse.json(
+        { error: "Cấu hình thang điểm không hợp lệ." },
+        { status: 400 },
+      );
+    }
     examPatch.scoring_config = body.scoring_config as unknown as NonNullable<Json>;
   }
 
-  // Sync questions with bulk upsert / insert / delete while preserving existing question UUIDs
+  let normalizedQuestions: NormalizedQuestionPayload[] = [];
   if (hasQuestionsPatch && Array.isArray(body.questions)) {
-    const existingIds = new Set(
-      (existingQuestionsRes.data ?? []).map((q) => q.id),
-    );
-    const keptIds = new Set<string>();
-    const rowsToUpsert: Array<{
-      id: string;
-      exam_id: string;
-      order_index: number;
-      part_type: QuestionPartType;
-      max_points: number;
-      topic_code: string | null;
-      difficulty: DifficultyLevel | null;
-      id6_code: string | null;
-      stem: string;
-      image_url: string | null;
-      options: Json | null;
-      correct_answer: string | null;
-      raw_solution: string | null;
-      solution_steps: NonNullable<Json>;
-    }> = [];
-    const rowsToInsert: Array<{
-      exam_id: string;
-      order_index: number;
-      part_type: QuestionPartType;
-      max_points: number;
-      topic_code: string | null;
-      difficulty: DifficultyLevel | null;
-      id6_code: string | null;
-      stem: string;
-      image_url: string | null;
-      options: Json | null;
-      correct_answer: string | null;
-      raw_solution: string | null;
-      solution_steps: NonNullable<Json>;
-    }> = [];
-    let totalPoints = 0;
+    const seenIds = new Set<string>();
+    normalizedQuestions = [];
 
     for (let i = 0; i < body.questions.length; i++) {
       const q = body.questions[i];
+      if (!q || typeof q !== "object") {
+        return NextResponse.json(
+          { error: "Danh sách câu hỏi gửi lên không hợp lệ." },
+          { status: 400 },
+        );
+      }
+
+      let questionId: string | null = null;
+      if (typeof q.id === "string" && q.id.trim()) {
+        const trimmedId = q.id.trim();
+        if (isUuid(trimmedId)) {
+          const lowerId = trimmedId.toLowerCase();
+          if (seenIds.has(lowerId)) {
+            return NextResponse.json(
+              {
+                error:
+                  "Danh sách câu hỏi gửi lên không hợp lệ hoặc bị trùng mã câu hỏi.",
+              },
+              { status: 400 },
+            );
+          }
+          seenIds.add(lowerId);
+          questionId = trimmedId;
+        }
+      }
+
       const partType: QuestionPartType = VALID_PARTS.has(
         q.part_type as QuestionPartType,
       )
@@ -407,13 +435,12 @@ export async function PATCH(request: Request, context: RouteContext) {
       const rawMax = Number(q.max_points);
       const maxPoints =
         Number.isFinite(rawMax) && rawMax >= 0 && rawMax <= 10 ? rawMax : 0.25;
-      totalPoints += maxPoints;
 
       const { id6Code, topicCode, difficulty } = normalizeCodeFields(q);
       const steps = normalizeSolutionSteps(q.solution_steps);
 
-      const rowData = {
-        exam_id: id,
+      normalizedQuestions.push({
+        id: questionId,
         order_index: i,
         part_type: partType,
         max_points: Number(maxPoints.toFixed(2)),
@@ -435,92 +462,138 @@ export async function PATCH(request: Request, context: RouteContext) {
             ? q.raw_solution
             : null,
         solution_steps: steps as unknown as NonNullable<Json>,
-      };
-
-      if (q.id && isUuid(q.id) && existingIds.has(q.id)) {
-        keptIds.add(q.id);
-        rowsToUpsert.push({ id: q.id, ...rowData });
-      } else {
-        rowsToInsert.push(rowData);
-      }
+      });
     }
-
-    const toDelete = [...existingIds].filter((qid) => !keptIds.has(qid));
-    const [upsertRes, insertRes, deleteRes] = await Promise.all([
-      rowsToUpsert.length > 0
-        ? admin
-            .from("exam_questions")
-            .upsert(rowsToUpsert, { onConflict: "id" })
-        : Promise.resolve({ error: null }),
-      rowsToInsert.length > 0
-        ? admin.from("exam_questions").insert(rowsToInsert)
-        : Promise.resolve({ error: null }),
-      toDelete.length > 0
-        ? admin
-            .from("exam_questions")
-            .delete()
-            .eq("exam_id", id)
-            .in("id", toDelete)
-        : Promise.resolve({ error: null }),
-    ]);
-
-    if (upsertRes.error) {
-      return NextResponse.json(
-        { error: "Lỗi cập nhật danh sách câu hỏi." },
-        { status: 500 },
-      );
-    }
-    if (insertRes.error) {
-      return NextResponse.json(
-        { error: "Lỗi thêm mới câu hỏi." },
-        { status: 500 },
-      );
-    }
-    if (deleteRes.error) {
-      return NextResponse.json(
-        { error: "Không thể xóa câu hỏi đã bỏ." },
-        { status: 500 },
-      );
-    }
-
-    const currentScoring =
-      (examPatch.scoring_config as ScoringConfig | undefined) ??
-      (existingExam.scoring_config as ScoringConfig) ??
-      {};
-    examPatch.scoring_config = {
-      ...currentScoring,
-      total_points: Number(totalPoints.toFixed(2)),
-    } as unknown as NonNullable<Json>;
   }
 
-  let updatedExam = existingExam;
-  const [examUpdateRes, questionsRes] = await Promise.all([
-    Object.keys(examPatch).length > 0
-      ? admin
-          .from("mock_exams")
-          .update(examPatch)
-          .eq("id", id)
-          .select("*")
-          .single()
-      : Promise.resolve({ data: existingExam, error: null }),
-    admin
-      .from("exam_questions")
-      .select("*")
-      .eq("exam_id", id)
-      .order("order_index", { ascending: true }),
-  ]);
+  const admin = createAdminClient();
+  const { data: rpcRows, error: rpcError } = await admin.rpc(
+    "sync_exam_with_questions_atomic",
+    {
+      p_exam_id: id,
+      p_exam_patch: examPatch as unknown as Json,
+      p_sync_questions: hasQuestionsPatch,
+      p_questions: (hasQuestionsPatch ? normalizedQuestions : []) as unknown as Json,
+    },
+  );
 
-  if (examUpdateRes.error || !examUpdateRes.data) {
+  if (rpcError) {
+    const code = rpcError.code ?? "";
+    const msg = rpcError.message ?? "";
+
+    if (code === "P0010" || msg.includes("EXAM_NOT_FOUND")) {
+      return NextResponse.json(
+        { error: "Không tìm thấy đề thi thử." },
+        { status: 404 },
+      );
+    }
+
+    if (
+      code === "P0011" ||
+      msg.includes("EXAM_HAS_SUBMISSIONS_CANNOT_DELETE_QUESTIONS")
+    ) {
+      return NextResponse.json(
+        {
+          error:
+            "Đề thi đã có học sinh nộp bài nên không thể xóa câu hỏi hiện hữu (tránh mất dữ liệu bài làm và ảnh tự luận). Bạn vẫn có thể sửa nội dung câu hỏi hoặc cập nhật lịch/trạng thái đề.",
+        },
+        { status: 409 },
+      );
+    }
+
+    if (
+      code === "P0012" ||
+      msg.includes("EXAM_HAS_SUBMISSIONS_CANNOT_CHANGE_PART_TYPE")
+    ) {
+      return NextResponse.json(
+        {
+          error:
+            "Đề thi đã có học sinh nộp bài nên không thể đổi dạng câu hỏi hiện hữu (trắc nghiệm / đúng-sai / trả lời ngắn / tự luận).",
+        },
+        { status: 409 },
+      );
+    }
+
+    if (
+      code === "P0013" ||
+      msg.includes("EXAM_HAS_SUBMISSIONS_CANNOT_ADD_QUESTIONS")
+    ) {
+      return NextResponse.json(
+        {
+          error:
+            "Đề thi đã có học sinh nộp bài nên không thể thêm câu hỏi mới (tránh làm lệch tổng điểm thang 10 và thống kê các bài đã nộp).",
+        },
+        { status: 409 },
+      );
+    }
+
+    if (
+      code === "P0014" ||
+      msg.includes("EXAM_HAS_SUBMISSIONS_CANNOT_REORDER_QUESTIONS")
+    ) {
+      return NextResponse.json(
+        {
+          error:
+            "Đề thi đã có học sinh nộp bài nên không thể thay đổi thứ tự các câu hỏi hiện hữu.",
+        },
+        { status: 409 },
+      );
+    }
+
+    if (code === "P0015" || msg.includes("INVALID_EXAM_SCHEDULE")) {
+      return NextResponse.json(
+        { error: "Thời gian đóng đề phải sau thời gian mở đề." },
+        { status: 400 },
+      );
+    }
+
+    if (code === "P0016" || msg.includes("INVALID_ANSWER_VISIBILITY")) {
+      return NextResponse.json(
+        {
+          error:
+            "Vui lòng nhập số lượt làm bài tối thiểu (>= 1) khi chọn mở đáp án sau n lượt.",
+        },
+        { status: 400 },
+      );
+    }
+
+    if (code === "P0017" || msg.includes("INVALID_QUESTIONS_PAYLOAD")) {
+      return NextResponse.json(
+        {
+          error:
+            "Danh sách câu hỏi gửi lên không hợp lệ hoặc bị trùng mã câu hỏi.",
+        },
+        { status: 400 },
+      );
+    }
+
+    console.error(
+      "[teacher/exams/patch] sync_exam_with_questions_atomic error:",
+      rpcError,
+    );
     return NextResponse.json(
       { error: "Không thể cập nhật thông tin đề thi." },
       { status: 500 },
     );
   }
-  updatedExam = examUpdateRes.data;
+
+  const synced = Array.isArray(rpcRows) ? rpcRows[0] : null;
+  if (!synced?.exam) {
+    return NextResponse.json(
+      { error: "Không thể cập nhật thông tin đề thi." },
+      { status: 500 },
+    );
+  }
+
+  if (hasQuestionsPatch) {
+    return NextResponse.json({
+      exam: synced.exam,
+      questions: Array.isArray(synced.questions) ? synced.questions : [],
+    });
+  }
 
   return NextResponse.json({
-    exam: updatedExam,
-    questions: questionsRes.data ?? [],
+    exam: synced.exam,
   });
 }
 
