@@ -1,8 +1,9 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import {
+  AlertTriangle,
   Download,
   Edit3,
   FileSpreadsheet,
@@ -17,26 +18,67 @@ import {
   Users,
   X,
 } from "lucide-react";
-import type { ClassWithCount, StudentWithClass } from "./types";
+import type {
+  ClassWithCount,
+  PaginationMeta,
+  StudentWithClass,
+} from "./types";
 import { BulkImportStudentsModal } from "./BulkImportStudentsModal";
 import { ConfirmDeleteModal } from "./ConfirmDeleteModal";
+import { PaginationBar } from "./PaginationBar";
 import { formatDateTimeVi } from "./format";
 import { useToast } from "@/components/ui/ToastProvider";
 import { useModalBehavior } from "@/components/ui/useModalBehavior";
 
+const DEFAULT_PAGE_SIZE = 30;
+const PAGE_SIZE_OPTIONS = [20, 30, 50];
+const EXPORT_PAGE_SIZE = 100;
+const MAX_EXPORT_PAGES = 50;
+const MAX_EXPORT_ROWS = EXPORT_PAGE_SIZE * MAX_EXPORT_PAGES;
+
+interface StudentsApiResponse {
+  students?: StudentWithClass[];
+  pagination?: PaginationMeta;
+  error?: string;
+}
+
+interface ClassesApiResponse {
+  classes?: ClassWithCount[];
+  unassignedCount?: number;
+  totalStudents?: number;
+  lockedStudents?: number;
+  error?: string;
+}
+
 export function StudentsManager() {
   const { toast } = useToast();
   const [classes, setClasses] = useState<ClassWithCount[]>([]);
+  const [totalStudents, setTotalStudents] = useState(0);
+  const [unassignedCount, setUnassignedCount] = useState(0);
   const [students, setStudents] = useState<StudentWithClass[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
+  const [exporting, setExporting] = useState(false);
+  const [exportWarning, setExportWarning] = useState<string | null>(null);
 
-  // Filters
-  const [search, setSearch] = useState("");
+  // Filters & server-side pagination
+  const [searchInput, setSearchInput] = useState("");
+  const [debouncedSearch, setDebouncedSearch] = useState("");
   const [classFilter, setClassFilter] = useState("all");
   const [gradeFilter, setGradeFilter] = useState("all");
   const [lockFilter, setLockFilter] = useState("all");
+  const [page, setPage] = useState(1);
+  const [pageSize, setPageSize] = useState(DEFAULT_PAGE_SIZE);
+  const [pagination, setPagination] = useState<PaginationMeta>({
+    page: 1,
+    pageSize: DEFAULT_PAGE_SIZE,
+    total: 0,
+    totalPages: 0,
+  });
+
+  const abortRef = useRef<AbortController | null>(null);
+  const seqRef = useRef(0);
 
   // Class modal
   const [classModalOpen, setClassModalOpen] = useState(false);
@@ -84,87 +126,136 @@ export function StudentsManager() {
   );
   useModalBehavior(Boolean(pwStudent), () => setPwStudent(null), pwSaving);
 
-  const loadAll = useCallback(async () => {
-    setLoading(true);
-    setError(null);
+  // Debounce search input & reset to page 1 when effective query changes
+  useEffect(() => {
+    const trimmed = searchInput.trim();
+    const timer = window.setTimeout(() => {
+      setDebouncedSearch((prev) => {
+        if (prev !== trimmed) {
+          setPage(1);
+        }
+        return trimmed;
+      });
+    }, 300);
+    return () => window.clearTimeout(timer);
+  }, [searchInput]);
+
+  const loadClasses = useCallback(async () => {
     try {
-      const [clsRes, stuRes] = await Promise.all([
-        fetch("/api/teacher/classes"),
-        fetch("/api/teacher/students"),
-      ]);
-      const clsData = (await clsRes.json()) as {
-        classes?: ClassWithCount[];
-        error?: string;
-      };
-      const stuData = (await stuRes.json()) as {
-        students?: StudentWithClass[];
-        error?: string;
-      };
-      if (!clsRes.ok) throw new Error(clsData.error || "Lỗi tải danh sách lớp.");
-      if (!stuRes.ok)
-        throw new Error(stuData.error || "Lỗi tải danh sách học sinh.");
-      setClasses(clsData.classes ?? []);
-      setStudents(stuData.students ?? []);
+      const clsRes = await fetch("/api/teacher/classes", { cache: "no-store" });
+      const clsData = (await clsRes.json()) as ClassesApiResponse;
+      if (!clsRes.ok) {
+        throw new Error(clsData.error || "Lỗi tải danh sách lớp.");
+      }
+      const nextClasses = clsData.classes ?? [];
+      const fallbackSum = nextClasses.reduce(
+        (sum, cls) => sum + cls.student_count,
+        0,
+      );
+      setClasses(nextClasses);
+      setUnassignedCount(Number(clsData.unassignedCount ?? 0));
+      setTotalStudents(
+        typeof clsData.totalStudents === "number"
+          ? clsData.totalStudents
+          : fallbackSum,
+      );
     } catch (err) {
       setError(
-        err instanceof Error ? err.message : "Không thể tải dữ liệu lớp/HS.",
+        err instanceof Error ? err.message : "Không thể tải danh sách lớp.",
       );
-    } finally {
-      setLoading(false);
     }
   }, []);
 
+  const loadStudents = useCallback(async () => {
+    abortRef.current?.abort();
+    const controller = new AbortController();
+    abortRef.current = controller;
+    const seq = ++seqRef.current;
+
+    setLoading(true);
+    setError(null);
+    try {
+      const params = new URLSearchParams();
+      if (classFilter !== "all") params.set("classId", classFilter);
+      if (gradeFilter !== "all") params.set("grade", gradeFilter);
+      if (lockFilter === "locked") params.set("locked", "true");
+      else if (lockFilter === "active") params.set("locked", "false");
+      if (debouncedSearch) params.set("q", debouncedSearch);
+      params.set("page", String(page));
+      params.set("pageSize", String(pageSize));
+
+      const stuRes = await fetch(`/api/teacher/students?${params.toString()}`, {
+        signal: controller.signal,
+        cache: "no-store",
+      });
+      const stuData = (await stuRes.json()) as StudentsApiResponse;
+      if (seq !== seqRef.current) return;
+
+      if (!stuRes.ok) {
+        throw new Error(stuData.error || "Lỗi tải danh sách học sinh.");
+      }
+
+      const nextList = stuData.students ?? [];
+      const nextPagination = stuData.pagination ?? {
+        page,
+        pageSize,
+        total: nextList.length,
+        totalPages: nextList.length > 0 ? 1 : 0,
+      };
+
+      if (nextPagination.totalPages > 0 && page > nextPagination.totalPages) {
+        setPage(nextPagination.totalPages);
+        return;
+      }
+
+      setStudents(nextList);
+      setPagination(nextPagination);
+    } catch (err) {
+      if (err instanceof DOMException && err.name === "AbortError") return;
+      if (seq !== seqRef.current) return;
+      setError(
+        err instanceof Error ? err.message : "Không thể tải danh sách học sinh.",
+      );
+    } finally {
+      if (seq === seqRef.current) {
+        setLoading(false);
+      }
+    }
+  }, [classFilter, gradeFilter, lockFilter, debouncedSearch, page, pageSize]);
+
   useEffect(() => {
-    void loadAll();
-  }, [loadAll]);
+    void loadClasses();
+  }, [loadClasses]);
 
-  const existingUsernames = useMemo(
-    () =>
-      new Set(
-        students
-          .map((s) => s.username?.trim().toLowerCase() ?? "")
-          .filter(Boolean),
-      ),
-    [students],
-  );
+  useEffect(() => {
+    void loadStudents();
+    return () => {
+      abortRef.current?.abort();
+    };
+  }, [loadStudents]);
 
-  const existingNameClassKeys = useMemo(
-    () =>
-      new Set(
-        students
-          .map((s) => {
-            const name = s.full_name.trim().toLowerCase();
-            return name ? `${name}::${s.class_id ?? ""}` : "";
-          })
-          .filter(Boolean),
-      ),
-    [students],
-  );
+  function handleClassFilterChange(nextClass: string) {
+    setClassFilter(nextClass);
+    setPage(1);
+    setExportWarning(null);
+  }
 
-  const filteredStudents = useMemo(() => {
-    const q = search.trim().toLowerCase();
-    return students.filter((s) => {
-      if (classFilter === "none" && s.class_id !== null) return false;
-      if (
-        classFilter !== "all" &&
-        classFilter !== "none" &&
-        s.class_id !== classFilter
-      ) {
-        return false;
-      }
-      if (gradeFilter !== "all" && String(s.class?.grade ?? "") !== gradeFilter) {
-        return false;
-      }
-      if (lockFilter === "locked" && !s.is_locked) return false;
-      if (lockFilter === "active" && s.is_locked) return false;
-      if (q) {
-        const hitName = s.full_name.toLowerCase().includes(q);
-        const hitUser = (s.username ?? "").toLowerCase().includes(q);
-        if (!hitName && !hitUser) return false;
-      }
-      return true;
-    });
-  }, [students, search, classFilter, gradeFilter, lockFilter]);
+  function handleGradeFilterChange(nextGrade: string) {
+    setGradeFilter(nextGrade);
+    setPage(1);
+    setExportWarning(null);
+  }
+
+  function handleLockFilterChange(nextLock: string) {
+    setLockFilter(nextLock);
+    setPage(1);
+    setExportWarning(null);
+  }
+
+  function handlePageSizeChange(nextSize: number) {
+    setPageSize(nextSize);
+    setPage(1);
+  }
 
   function openCreateClass() {
     setEditingClass(null);
@@ -207,37 +298,7 @@ export function StudentsManager() {
         return;
       }
       if (data.classItem) {
-        const saved = data.classItem;
-        if (editingClass) {
-          setClasses((prev) =>
-            prev
-              .map((c) => (c.id === saved.id ? saved : c))
-              .sort(
-                (a, b) =>
-                  a.grade - b.grade || a.name.localeCompare(b.name, "vi"),
-              ),
-          );
-          setStudents((prev) =>
-            prev.map((s) =>
-              s.class_id === saved.id
-                ? {
-                    ...s,
-                    class: {
-                      id: saved.id,
-                      name: saved.name,
-                      grade: saved.grade,
-                    },
-                  }
-                : s,
-            ),
-          );
-        } else {
-          setClasses((prev) =>
-            [...prev, saved].sort(
-              (a, b) => a.grade - b.grade || a.name.localeCompare(b.name, "vi"),
-            ),
-          );
-        }
+        await Promise.all([loadClasses(), loadStudents()]);
       }
       setClassModalOpen(false);
       const msg = editingClass ? "Đã cập nhật lớp học." : "Đã tạo lớp mới.";
@@ -297,28 +358,7 @@ export function StudentsManager() {
           return;
         }
         if (data.student) {
-          const updated = data.student;
-          const prevClassId = editingStudent.class_id;
-          const nextClassId = updated.class_id;
-          setStudents((prev) =>
-            prev.map((s) => (s.id === updated.id ? updated : s)),
-          );
-          if (prevClassId !== nextClassId) {
-            setClasses((prev) =>
-              prev.map((c) => {
-                if (c.id === prevClassId) {
-                  return {
-                    ...c,
-                    student_count: Math.max(0, c.student_count - 1),
-                  };
-                }
-                if (c.id === nextClassId) {
-                  return { ...c, student_count: c.student_count + 1 };
-                }
-                return c;
-              }),
-            );
-          }
+          await Promise.all([loadClasses(), loadStudents()]);
         }
         setNotice("Đã cập nhật thông tin học sinh.");
         toast.success("Đã cập nhật thông tin học sinh.");
@@ -342,16 +382,11 @@ export function StudentsManager() {
           return;
         }
         if (data.student) {
-          const created = data.student;
-          setStudents((prev) => [created, ...prev]);
-          if (created.class_id) {
-            setClasses((prev) =>
-              prev.map((c) =>
-                c.id === created.class_id
-                  ? { ...c, student_count: c.student_count + 1 }
-                  : c,
-              ),
-            );
+          if (page !== 1) {
+            setPage(1);
+            await loadClasses();
+          } else {
+            await Promise.all([loadClasses(), loadStudents()]);
           }
         }
         const msg = `Đã tạo tài khoản học sinh "${stuUsername.trim()}".`;
@@ -383,11 +418,17 @@ export function StudentsManager() {
         setError(data.error || "Không thể đổi trạng thái khóa.");
         return;
       }
-      setStudents((prev) =>
-        prev.map((s) =>
-          s.id === stu.id ? (data.student ?? { ...s, is_locked: nextLocked }) : s,
-        ),
-      );
+      if (lockFilter !== "all") {
+        await Promise.all([loadClasses(), loadStudents()]);
+      } else {
+        setStudents((prev) =>
+          prev.map((s) =>
+            s.id === stu.id
+              ? (data.student ?? { ...s, is_locked: nextLocked })
+              : s,
+          ),
+        );
+      }
       const msg = nextLocked
         ? `Đã khóa tài khoản "${stu.username}".`
         : `Đã mở khóa tài khoản "${stu.username}".`;
@@ -449,13 +490,13 @@ export function StudentsManager() {
           toast.error(msg);
           return;
         }
-        setClasses((prev) => prev.filter((c) => c.id !== cls.id));
-        setStudents((prev) =>
-          prev.map((s) =>
-            s.class_id === cls.id ? { ...s, class_id: null, class: null } : s,
-          ),
-        );
-        if (classFilter === cls.id) setClassFilter("all");
+        if (classFilter === cls.id) {
+          setClassFilter("all");
+          setPage(1);
+          await loadClasses();
+        } else {
+          await Promise.all([loadClasses(), loadStudents()]);
+        }
         const msg = `Đã xóa lớp "${cls.name}".`;
         setNotice(msg);
         toast.success(msg);
@@ -474,16 +515,7 @@ export function StudentsManager() {
           toast.error(msg);
           return;
         }
-        setStudents((prev) => prev.filter((s) => s.id !== stu.id));
-        if (stu.class_id) {
-          setClasses((prev) =>
-            prev.map((c) =>
-              c.id === stu.class_id
-                ? { ...c, student_count: Math.max(0, c.student_count - 1) }
-                : c,
-            ),
-          );
-        }
+        await Promise.all([loadClasses(), loadStudents()]);
         const msg = `Đã xóa học sinh "${stu.full_name}".`;
         setNotice(msg);
         toast.success(msg);
@@ -502,32 +534,114 @@ export function StudentsManager() {
   }
 
   async function handleExportDirectory() {
-    const XLSX = await import("xlsx");
-    const wb = XLSX.utils.book_new();
-    const ws = XLSX.utils.aoa_to_sheet([
-      ["STT", "Họ và tên", "Tài khoản", "Lớp", "Khối", "Trạng thái", "Ngày tạo"],
-      ...filteredStudents.map((s, idx) => [
-        idx + 1,
-        s.full_name,
-        s.username ?? "",
-        s.class?.name ?? "Chưa phân lớp",
-        s.class?.grade ?? "",
-        s.is_locked ? "Đang khóa" : "Hoạt động",
-        formatDateTimeVi(s.created_at),
-      ]),
-    ]);
-    ws["!cols"] = [
-      { wch: 6 },
-      { wch: 24 },
-      { wch: 18 },
-      { wch: 16 },
-      { wch: 8 },
-      { wch: 14 },
-      { wch: 18 },
-    ];
-    XLSX.utils.book_append_sheet(wb, ws, "DanhSachHocSinh");
-    XLSX.writeFile(wb, "danh_sach_hoc_sinh_ttth.xlsx");
-    toast.success("Đã xuất danh sách học sinh Excel.");
+    if (exporting || pagination.total === 0) return;
+
+    const snapClass = classFilter;
+    const snapGrade = gradeFilter;
+    const snapLock = lockFilter;
+    const snapSearch = debouncedSearch;
+
+    setExporting(true);
+    setExportWarning(null);
+    setError(null);
+
+    try {
+      let rowsToExport: StudentWithClass[] = [];
+      let truncated = false;
+      let totalMatched = pagination.total;
+
+      if (
+        pagination.page === 1 &&
+        pagination.total <= students.length &&
+        students.length > 0 &&
+        searchInput.trim() === snapSearch
+      ) {
+        rowsToExport = students;
+      } else {
+        for (let p = 1; p <= MAX_EXPORT_PAGES; p += 1) {
+          const params = new URLSearchParams();
+          if (snapClass !== "all") params.set("classId", snapClass);
+          if (snapGrade !== "all") params.set("grade", snapGrade);
+          if (snapLock === "locked") params.set("locked", "true");
+          else if (snapLock === "active") params.set("locked", "false");
+          if (snapSearch) params.set("q", snapSearch);
+          params.set("page", String(p));
+          params.set("pageSize", String(EXPORT_PAGE_SIZE));
+
+          const res = await fetch(
+            `/api/teacher/students?${params.toString()}`,
+            { cache: "no-store" },
+          );
+          const data = (await res.json()) as StudentsApiResponse;
+          if (!res.ok) {
+            throw new Error(
+              data.error || "Không thể tải đầy đủ danh sách học sinh để xuất Excel.",
+            );
+          }
+
+          const batch = data.students ?? [];
+          rowsToExport.push(...batch);
+          if (data.pagination) {
+            totalMatched = data.pagination.total;
+            if (p >= data.pagination.totalPages) break;
+          }
+          if (batch.length < EXPORT_PAGE_SIZE) break;
+        }
+
+        if (totalMatched > MAX_EXPORT_ROWS) {
+          truncated = true;
+          rowsToExport = rowsToExport.slice(0, MAX_EXPORT_ROWS);
+        }
+      }
+
+      if (rowsToExport.length === 0) {
+        toast.info("Không có học sinh nào khớp bộ lọc để xuất Excel.");
+        return;
+      }
+
+      const XLSX = await import("xlsx");
+      const wb = XLSX.utils.book_new();
+      const ws = XLSX.utils.aoa_to_sheet([
+        ["STT", "Họ và tên", "Tài khoản", "Lớp", "Khối", "Trạng thái", "Ngày tạo"],
+        ...rowsToExport.map((s, idx) => [
+          idx + 1,
+          s.full_name,
+          s.username ?? "",
+          s.class?.name ?? "Chưa phân lớp",
+          s.class?.grade ?? "",
+          s.is_locked ? "Đang khóa" : "Hoạt động",
+          formatDateTimeVi(s.created_at),
+        ]),
+      ]);
+      ws["!cols"] = [
+        { wch: 6 },
+        { wch: 24 },
+        { wch: 18 },
+        { wch: 16 },
+        { wch: 8 },
+        { wch: 14 },
+        { wch: 18 },
+      ];
+      XLSX.utils.book_append_sheet(wb, ws, "DanhSachHocSinh");
+      XLSX.writeFile(wb, "danh_sach_hoc_sinh_ttth.xlsx");
+
+      if (truncated) {
+        const warnMsg = `Danh sách khớp bộ lọc có ${totalMatched.toLocaleString("vi-VN")} học sinh — đã xuất tối đa ${MAX_EXPORT_ROWS.toLocaleString("vi-VN")} học sinh mới nhất. Hãy thu hẹp bộ lọc theo lớp hoặc khối để xuất đầy đủ.`;
+        setExportWarning(warnMsg);
+        toast.info(warnMsg);
+      } else {
+        toast.success(
+          `Đã xuất danh sách học sinh Excel (${rowsToExport.length} học sinh).`,
+        );
+      }
+    } catch (err) {
+      const msg =
+        err instanceof Error ? err.message : "Lỗi khi xuất danh sách Excel.";
+      setError(msg);
+      toast.error(msg);
+    } finally {
+      setExporting(false);
+    }
   }
 
   return (
@@ -541,11 +655,15 @@ export function StudentsManager() {
           <button
             type="button"
             onClick={handleExportDirectory}
-            disabled={filteredStudents.length === 0}
+            disabled={exporting || pagination.total === 0}
             className="inline-flex items-center gap-2 rounded-lg border border-border bg-card px-3.5 py-2 text-sm font-medium text-foreground transition-colors hover:bg-muted disabled:opacity-50"
           >
-            <Download className="h-4 w-4" aria-hidden="true" />
-            <span>Xuất Excel</span>
+            {exporting ? (
+              <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />
+            ) : (
+              <Download className="h-4 w-4" aria-hidden="true" />
+            )}
+            <span>{exporting ? "Đang xuất Excel..." : "Xuất Excel"}</span>
           </button>
           <button
             type="button"
@@ -565,6 +683,22 @@ export function StudentsManager() {
           </button>
         </div>
       </div>
+
+      {exportWarning && (
+        <div className="flex items-start justify-between gap-2 rounded-lg border border-warning/40 bg-warning-soft px-4 py-2.5 text-xs text-warning">
+          <div className="flex items-start gap-2">
+            <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
+            <span>{exportWarning}</span>
+          </div>
+          <button
+            type="button"
+            onClick={() => setExportWarning(null)}
+            aria-label="Đóng"
+          >
+            <X className="h-4 w-4" aria-hidden="true" />
+          </button>
+        </div>
+      )}
 
       {error && (
         <div className="flex items-center justify-between rounded-lg border border-destructive/30 bg-destructive-soft px-4 py-2.5 text-sm text-destructive">
@@ -603,7 +737,7 @@ export function StudentsManager() {
         <div className="flex flex-wrap gap-2">
           <button
             type="button"
-            onClick={() => setClassFilter("all")}
+            onClick={() => handleClassFilterChange("all")}
             className={`inline-flex items-center gap-1.5 rounded-lg border px-3 py-1.5 text-xs font-medium transition-colors ${
               classFilter === "all"
                 ? "border-secondary bg-primary-soft text-primary"
@@ -612,7 +746,7 @@ export function StudentsManager() {
           >
             <span>Tất cả</span>
             <span className="rounded-full bg-muted px-1.5 py-0.5 font-mono text-[11px] tabular-nums text-muted-foreground">
-              {students.length}
+              {totalStudents}
             </span>
           </button>
 
@@ -627,7 +761,7 @@ export function StudentsManager() {
             >
               <button
                 type="button"
-                onClick={() => setClassFilter(cls.id)}
+                onClick={() => handleClassFilterChange(cls.id)}
                 className="inline-flex items-center gap-1.5 font-medium"
               >
                 <span>{cls.name}</span>
@@ -657,10 +791,10 @@ export function StudentsManager() {
             </div>
           ))}
 
-          {students.some((s) => !s.class_id) && (
+          {(unassignedCount > 0 || classFilter === "none") && (
             <button
               type="button"
-              onClick={() => setClassFilter("none")}
+              onClick={() => handleClassFilterChange("none")}
               className={`inline-flex items-center gap-1.5 rounded-lg border px-3 py-1.5 text-xs font-medium transition-colors ${
                 classFilter === "none"
                   ? "border-secondary bg-primary-soft text-primary"
@@ -669,7 +803,7 @@ export function StudentsManager() {
             >
               <span>Chưa phân lớp</span>
               <span className="rounded-full bg-muted px-1.5 py-0.5 font-mono text-[11px] tabular-nums">
-                {students.filter((s) => !s.class_id).length}
+                {unassignedCount}
               </span>
             </button>
           )}
@@ -686,17 +820,27 @@ export function StudentsManager() {
             />
             <input
               type="text"
-              value={search}
-              onChange={(e) => setSearch(e.target.value)}
+              value={searchInput}
+              onChange={(e) => setSearchInput(e.target.value)}
               placeholder="Tìm theo họ tên hoặc tài khoản..."
-              className="w-full rounded-lg border border-border bg-background py-2 pl-9 pr-3 text-sm text-foreground placeholder:text-muted-foreground"
+              className="w-full rounded-lg border border-border bg-background py-2 pl-9 pr-8 text-sm text-foreground placeholder:text-muted-foreground"
             />
+            {searchInput && (
+              <button
+                type="button"
+                aria-label="Xóa từ khóa tìm kiếm"
+                onClick={() => setSearchInput("")}
+                className="absolute right-2 top-1/2 -translate-y-1/2 rounded p-0.5 text-muted-foreground hover:bg-muted hover:text-foreground"
+              >
+                <X className="h-3.5 w-3.5" aria-hidden="true" />
+              </button>
+            )}
           </div>
 
           <select
             aria-label="Lọc theo khối"
             value={gradeFilter}
-            onChange={(e) => setGradeFilter(e.target.value)}
+            onChange={(e) => handleGradeFilterChange(e.target.value)}
             className="rounded-lg border border-border bg-card px-3 py-2 text-sm text-foreground"
           >
             <option value="all">Mọi khối</option>
@@ -708,7 +852,7 @@ export function StudentsManager() {
           <select
             aria-label="Lọc theo trạng thái"
             value={lockFilter}
-            onChange={(e) => setLockFilter(e.target.value)}
+            onChange={(e) => handleLockFilterChange(e.target.value)}
             className="rounded-lg border border-border bg-card px-3 py-2 text-sm text-foreground"
           >
             <option value="all">Mọi trạng thái</option>
@@ -717,16 +861,16 @@ export function StudentsManager() {
           </select>
 
           <span className="font-mono text-xs tabular-nums text-muted-foreground">
-            {filteredStudents.length} HS
+            {pagination.total} HS
           </span>
         </div>
 
-        {loading ? (
+        {loading && students.length === 0 ? (
           <div className="flex items-center justify-center gap-2 py-12 text-sm text-muted-foreground">
             <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />
             <span>Đang tải danh sách học sinh...</span>
           </div>
-        ) : filteredStudents.length === 0 ? (
+        ) : students.length === 0 ? (
           <div className="p-12 text-center">
             <Users
               className="mx-auto mb-3 h-8 w-8 text-muted-foreground"
@@ -740,7 +884,11 @@ export function StudentsManager() {
             </p>
           </div>
         ) : (
-          <div className="overflow-x-auto">
+          <div
+            className={`overflow-x-auto transition-opacity ${
+              loading ? "opacity-60" : "opacity-100"
+            }`}
+          >
             <table className="w-full text-left text-sm">
               <thead className="bg-muted text-xs text-muted-foreground">
                 <tr>
@@ -752,7 +900,7 @@ export function StudentsManager() {
                 </tr>
               </thead>
               <tbody className="divide-y divide-border">
-                {filteredStudents.map((stu) => (
+                {students.map((stu) => (
                   <tr key={stu.id} className="hover:bg-background/70">
                     <td className="px-4 py-3 font-medium text-foreground">
                       <Link
@@ -856,6 +1004,19 @@ export function StudentsManager() {
           </div>
         )}
       </section>
+
+      <PaginationBar
+        page={pagination.page}
+        pageSize={pageSize}
+        total={pagination.total}
+        totalPages={pagination.totalPages}
+        itemLabel="học sinh"
+        loading={loading}
+        pageSizeOptions={PAGE_SIZE_OPTIONS}
+        alwaysShow
+        onPageChange={setPage}
+        onPageSizeChange={handlePageSizeChange}
+      />
 
       {/* Class Create/Edit Modal */}
       {classModalOpen && (
@@ -1121,47 +1282,13 @@ export function StudentsManager() {
       <BulkImportStudentsModal
         open={bulkOpen}
         classes={classes}
-        existingUsernames={existingUsernames}
-        existingNameClassKeys={existingNameClassKeys}
         onClose={() => setBulkOpen(false)}
-        onImported={(createdItems) => {
-          const addedStudents: StudentWithClass[] = createdItems.map((item) => ({
-            id: item.id,
-            full_name: item.fullName,
-            username: item.username,
-            role: "student",
-            class_id: item.classId,
-            is_locked: false,
-            created_at: item.createdAt ?? new Date().toISOString(),
-            class:
-              item.classId && item.className && item.grade !== null
-                ? {
-                    id: item.classId,
-                    name: item.className,
-                    grade: item.grade,
-                  }
-                : null,
-          }));
-          setStudents((prev) => [...addedStudents, ...prev]);
-
-          const deltaByClass = new Map<string, number>();
-          for (const item of createdItems) {
-            if (item.classId) {
-              deltaByClass.set(
-                item.classId,
-                (deltaByClass.get(item.classId) ?? 0) + 1,
-              );
-            }
-          }
-          if (deltaByClass.size > 0) {
-            setClasses((prev) =>
-              prev.map((c) => {
-                const delta = deltaByClass.get(c.id);
-                return delta
-                  ? { ...c, student_count: c.student_count + delta }
-                  : c;
-              }),
-            );
+        onImported={() => {
+          if (page !== 1) {
+            setPage(1);
+            void loadClasses();
+          } else {
+            void Promise.all([loadClasses(), loadStudents()]);
           }
         }}
       />

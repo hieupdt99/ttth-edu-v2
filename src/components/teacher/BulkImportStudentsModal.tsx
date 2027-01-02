@@ -1,6 +1,6 @@
 "use client";
 
-import { useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import {
   AlertCircle,
   AlertTriangle,
@@ -23,7 +23,7 @@ import type { ClassWithCount } from "./types";
 interface BulkImportStudentsModalProps {
   open: boolean;
   classes: ClassWithCount[];
-  existingUsernames: Set<string>;
+  existingUsernames?: Set<string>;
   existingNameClassKeys?: Set<string>;
   onClose: () => void;
   onImported: (created: CreatedAccountItem[]) => void;
@@ -289,7 +289,7 @@ export function BulkImportStudentsModal({
   open,
   classes,
   existingUsernames,
-  existingNameClassKeys = new Set<string>(),
+  existingNameClassKeys,
   onClose,
   onImported,
 }: BulkImportStudentsModalProps) {
@@ -317,6 +317,13 @@ export function BulkImportStudentsModal({
       existingCount: number;
     }>
   >([]);
+  const [serverExistingUsernames, setServerExistingUsernames] = useState<
+    Set<string>
+  >(() => new Set());
+  const [serverExistingNameClassKeys, setServerExistingNameClassKeys] =
+    useState<Set<string>>(() => new Set());
+  const [checkingConflicts, setCheckingConflicts] = useState(false);
+  const [checkWarning, setCheckWarning] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [importResult, setImportResult] = useState<{
@@ -328,6 +335,8 @@ export function BulkImportStudentsModal({
   const submittingRef = useRef(false);
   const requestKeyRef = useRef<string>("");
   const submittedPasswordsByUsernameRef = useRef<Map<string, string>>(new Map());
+  const checkAbortRef = useRef<AbortController | null>(null);
+  const checkSeqRef = useRef(0);
 
   const rawRows = useMemo(() => {
     if (tab === "excel") return excelRawRows;
@@ -353,22 +362,129 @@ export function BulkImportStudentsModal({
     }));
   }, [tab, excelRawRows, pasteText]);
 
+  // Pre-check toàn DB qua POST /api/teacher/students/bulk/check (không gửi mật khẩu)
+  useEffect(() => {
+    if (!open || importResult || rawRows.length === 0) {
+      checkAbortRef.current?.abort();
+      checkSeqRef.current += 1;
+      setServerExistingUsernames(new Set());
+      setServerExistingNameClassKeys(new Set());
+      setCheckingConflicts(false);
+      setCheckWarning(null);
+      return;
+    }
+
+    const seq = ++checkSeqRef.current;
+    const timer = window.setTimeout(() => {
+      checkAbortRef.current?.abort();
+      const controller = new AbortController();
+      checkAbortRef.current = controller;
+
+      setCheckingConflicts(true);
+      setCheckWarning(null);
+
+      const checkRows = rawRows.slice(0, 500).map((r, idx) => {
+        const rowIndex = idx + 1;
+        const hasOverride = Object.prototype.hasOwnProperty.call(
+          usernameOverrides,
+          rowIndex,
+        );
+        return {
+          fullName: r.fullName,
+          username: hasOverride ? usernameOverrides[rowIndex] : r.username,
+          className: r.className,
+        };
+      });
+
+      fetch("/api/teacher/students/bulk/check", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          defaultClassId: defaultClassId || null,
+          rows: checkRows,
+        }),
+        signal: controller.signal,
+      })
+        .then(async (res) => {
+          const data = (await res.json()) as {
+            existingUsernames?: string[];
+            existingNameClassKeys?: string[];
+            error?: string;
+          };
+          if (seq !== checkSeqRef.current) return;
+          if (!res.ok) {
+            throw new Error(
+              data.error || "Không thể kiểm tra trùng dữ liệu lúc này.",
+            );
+          }
+          setServerExistingUsernames(
+            new Set(
+              Array.isArray(data.existingUsernames)
+                ? data.existingUsernames
+                : [],
+            ),
+          );
+          setServerExistingNameClassKeys(
+            new Set(
+              Array.isArray(data.existingNameClassKeys)
+                ? data.existingNameClassKeys
+                : [],
+            ),
+          );
+          setCheckWarning(null);
+        })
+        .catch((err) => {
+          if (err instanceof DOMException && err.name === "AbortError") return;
+          if (seq !== checkSeqRef.current) return;
+          setCheckWarning(
+            "Không thể kiểm tra trước danh sách trùng trên máy chủ lúc này. Hệ thống vẫn sẽ kiểm tra tự động khi bạn bấm tạo tài khoản.",
+          );
+        })
+        .finally(() => {
+          if (seq === checkSeqRef.current) {
+            setCheckingConflicts(false);
+          }
+        });
+    }, 300);
+
+    return () => {
+      window.clearTimeout(timer);
+      checkAbortRef.current?.abort();
+    };
+  }, [open, importResult, rawRows, defaultClassId, usernameOverrides]);
+
+  const effectiveExistingUsernames = useMemo(() => {
+    const merged = new Set<string>(serverExistingUsernames);
+    if (existingUsernames) {
+      for (const u of existingUsernames) merged.add(u);
+    }
+    return merged;
+  }, [existingUsernames, serverExistingUsernames]);
+
+  const effectiveExistingNameClassKeys = useMemo(() => {
+    const merged = new Set<string>(serverExistingNameClassKeys);
+    if (existingNameClassKeys) {
+      for (const k of existingNameClassKeys) merged.add(k);
+    }
+    return merged;
+  }, [existingNameClassKeys, serverExistingNameClassKeys]);
+
   const previewRows = useMemo(
     () =>
       buildPreviewRows(
         rawRows,
         classes,
         defaultClassId,
-        existingUsernames,
-        existingNameClassKeys,
+        effectiveExistingUsernames,
+        effectiveExistingNameClassKeys,
         usernameOverrides,
       ),
     [
       rawRows,
       classes,
       defaultClassId,
-      existingUsernames,
-      existingNameClassKeys,
+      effectiveExistingUsernames,
+      effectiveExistingNameClassKeys,
       usernameOverrides,
     ],
   );
@@ -563,12 +679,18 @@ export function BulkImportStudentsModal({
   }
 
   function handleResetAndClose() {
+    checkAbortRef.current?.abort();
+    checkSeqRef.current += 1;
     setExcelRawRows([]);
     setExcelFileName("");
     setPasteText("");
     setUsernameOverrides({});
     setConfirmDuplicateNames(false);
     setServerDuplicateMatches([]);
+    setServerExistingUsernames(new Set());
+    setServerExistingNameClassKeys(new Set());
+    setCheckingConflicts(false);
+    setCheckWarning(null);
     setError(null);
     setImportResult(null);
     requestKeyRef.current = "";
@@ -763,6 +885,22 @@ export function BulkImportStudentsModal({
             </div>
           )}
 
+          {!importResult && checkingConflicts && (
+            <div className="flex items-center gap-2 rounded-lg border border-border bg-background px-3 py-2 text-xs text-muted-foreground">
+              <Loader2 className="h-3.5 w-3.5 animate-spin shrink-0" aria-hidden="true" />
+              <span>
+                Đang kiểm tra trùng tài khoản và họ tên trên toàn bộ hệ thống...
+              </span>
+            </div>
+          )}
+
+          {!importResult && !checkingConflicts && checkWarning && (
+            <div className="flex items-start gap-2 rounded-lg border border-warning/30 bg-warning-soft px-3 py-2 text-xs text-warning">
+              <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+              <span>{checkWarning}</span>
+            </div>
+          )}
+
           {/* Warning when uploaded/pasted students match existing (full_name, class_id) in DB */}
           {!importResult && requiresDuplicateNameConfirm && (
             <div className="space-y-2 rounded-xl border border-warning/40 bg-warning-soft p-3.5 text-xs text-warning">
@@ -952,13 +1090,14 @@ export function BulkImportStudentsModal({
               type="button"
               disabled={
                 submitting ||
+                checkingConflicts ||
                 validRows.length === 0 ||
                 (requiresDuplicateNameConfirm && !confirmDuplicateNames)
               }
               onClick={handleSubmit}
               className="inline-flex items-center gap-2 rounded-lg bg-primary px-4 py-2 text-sm font-medium text-on-primary transition-colors hover:bg-primary-hover disabled:opacity-60"
             >
-              {submitting ? (
+              {submitting || checkingConflicts ? (
                 <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />
               ) : (
                 <FileSpreadsheet className="h-4 w-4" aria-hidden="true" />
@@ -966,7 +1105,9 @@ export function BulkImportStudentsModal({
               <span>
                 {submitting
                   ? "Đang tạo tài khoản..."
-                  : `Tạo ${validRows.length} tài khoản hợp lệ`}
+                  : checkingConflicts
+                    ? "Đang kiểm tra trùng..."
+                    : `Tạo ${validRows.length} tài khoản hợp lệ`}
               </span>
             </button>
           )}

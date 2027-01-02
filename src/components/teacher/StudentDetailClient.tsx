@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import {
   ArrowLeft,
@@ -15,6 +15,7 @@ import {
   Trash2,
 } from "lucide-react";
 import type {
+  PaginationMeta,
   StudentAnalyticsPayload,
   StudentSubmissionHistoryItem,
 } from "./types";
@@ -23,9 +24,13 @@ import { ScoreProgressChart } from "./charts/ScoreProgressChart";
 import { WeakTopicsList } from "./charts/WeakTopicsList";
 import { EssayGradingModal } from "./EssayGradingModal";
 import { ConfirmDeleteModal } from "./ConfirmDeleteModal";
+import { PaginationBar } from "./PaginationBar";
 import { useToast } from "@/components/ui/ToastProvider";
 
 type TimeRange = "7d" | "30d" | "all";
+
+const DEFAULT_PAGE_SIZE = 20;
+const PAGE_SIZE_OPTIONS = [10, 20, 50];
 
 const RANGE_OPTIONS: Array<{ key: TimeRange; label: string }> = [
   { key: "7d", label: "7 ngày" },
@@ -41,7 +46,19 @@ export function StudentDetailClient({ studentId }: StudentDetailClientProps) {
   const { toast } = useToast();
   const [range, setRange] = useState<TimeRange>("all");
   const [data, setData] = useState<StudentAnalyticsPayload | null>(null);
+  const [submissions, setSubmissions] = useState<StudentSubmissionHistoryItem[]>(
+    [],
+  );
+  const [page, setPage] = useState(1);
+  const [pageSize, setPageSize] = useState(DEFAULT_PAGE_SIZE);
+  const [pagination, setPagination] = useState<PaginationMeta>({
+    page: 1,
+    pageSize: DEFAULT_PAGE_SIZE,
+    total: 0,
+    totalPages: 0,
+  });
   const [loading, setLoading] = useState(true);
+  const [submissionsLoading, setSubmissionsLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
   const [gradingSubmissionId, setGradingSubmissionId] = useState<string | null>(
@@ -51,38 +68,169 @@ export function StudentDetailClient({ studentId }: StudentDetailClientProps) {
     useState<StudentSubmissionHistoryItem | null>(null);
   const [deleting, setDeleting] = useState(false);
 
+  const analyticsAbortRef = useRef<AbortController | null>(null);
+  const analyticsSeqRef = useRef(0);
+  const subsAbortRef = useRef<AbortController | null>(null);
+  const subsSeqRef = useRef(0);
+
   const loadAnalytics = useCallback(
-    async (targetRange: TimeRange) => {
+    async (targetRange: TimeRange, targetPage = 1, targetPageSize = DEFAULT_PAGE_SIZE) => {
+      analyticsAbortRef.current?.abort();
+      subsAbortRef.current?.abort();
+      const controller = new AbortController();
+      analyticsAbortRef.current = controller;
+      const seq = ++analyticsSeqRef.current;
+
       setLoading(true);
       setError(null);
       try {
+        const params = new URLSearchParams({
+          range: targetRange,
+          page: String(targetPage),
+          pageSize: String(targetPageSize),
+        });
         const res = await fetch(
-          `/api/teacher/students/${studentId}/analytics?range=${targetRange}`,
-          { cache: "no-store" },
+          `/api/teacher/students/${studentId}/analytics?${params.toString()}`,
+          { cache: "no-store", signal: controller.signal },
         );
         const json = (await res.json()) as StudentAnalyticsPayload & {
           error?: string;
         };
+        if (seq !== analyticsSeqRef.current) return;
         if (!res.ok) {
           throw new Error(json.error || "Không thể tải thống kê học sinh.");
         }
+
+        const nextSubs = Array.isArray(json.submissions) ? json.submissions : [];
+        const nextPagination = json.pagination ?? {
+          page: targetPage,
+          pageSize: targetPageSize,
+          total: nextSubs.length,
+          totalPages: nextSubs.length > 0 ? 1 : 0,
+        };
+
         setData(json);
+        setSubmissions(nextSubs);
+        setPagination(nextPagination);
+
+        // Clamp trang nếu sau khi xóa bài nộp trang hiện tại vượt quá totalPages
+        if (nextPagination.totalPages > 0 && targetPage > nextPagination.totalPages) {
+          const clampedPage = nextPagination.totalPages;
+          setPage(clampedPage);
+          const clampParams = new URLSearchParams({
+            range: targetRange,
+            mode: "submissions",
+            page: String(clampedPage),
+            pageSize: String(targetPageSize),
+          });
+          const clampRes = await fetch(
+            `/api/teacher/students/${studentId}/analytics?${clampParams.toString()}`,
+            { cache: "no-store", signal: controller.signal },
+          );
+          const clampJson = (await clampRes.json()) as {
+            submissions?: StudentSubmissionHistoryItem[];
+            pagination?: PaginationMeta;
+          };
+          if (seq === analyticsSeqRef.current && clampRes.ok) {
+            setSubmissions(clampJson.submissions ?? []);
+            if (clampJson.pagination) setPagination(clampJson.pagination);
+          }
+        }
       } catch (err) {
+        if (err instanceof DOMException && err.name === "AbortError") return;
+        if (seq !== analyticsSeqRef.current) return;
         setError(
           err instanceof Error
             ? err.message
             : "Lỗi tải dữ liệu tiến độ học sinh.",
         );
       } finally {
-        setLoading(false);
+        if (seq === analyticsSeqRef.current) {
+          setLoading(false);
+        }
+      }
+    },
+    [studentId],
+  );
+
+  const loadSubmissionsPage = useCallback(
+    async (targetRange: TimeRange, targetPage: number, targetPageSize: number) => {
+      subsAbortRef.current?.abort();
+      const controller = new AbortController();
+      subsAbortRef.current = controller;
+      const seq = ++subsSeqRef.current;
+
+      setSubmissionsLoading(true);
+      setError(null);
+      try {
+        const params = new URLSearchParams({
+          range: targetRange,
+          mode: "submissions",
+          page: String(targetPage),
+          pageSize: String(targetPageSize),
+        });
+        const res = await fetch(
+          `/api/teacher/students/${studentId}/analytics?${params.toString()}`,
+          { cache: "no-store", signal: controller.signal },
+        );
+        const json = (await res.json()) as {
+          submissions?: StudentSubmissionHistoryItem[];
+          pagination?: PaginationMeta;
+          error?: string;
+        };
+        if (seq !== subsSeqRef.current) return;
+        if (!res.ok) {
+          throw new Error(
+            json.error || "Không thể tải danh sách bài nộp của học sinh.",
+          );
+        }
+        const nextSubs = Array.isArray(json.submissions) ? json.submissions : [];
+        const nextPagination = json.pagination ?? {
+          page: targetPage,
+          pageSize: targetPageSize,
+          total: nextSubs.length,
+          totalPages: nextSubs.length > 0 ? 1 : 0,
+        };
+        setSubmissions(nextSubs);
+        setPagination(nextPagination);
+      } catch (err) {
+        if (err instanceof DOMException && err.name === "AbortError") return;
+        if (seq !== subsSeqRef.current) return;
+        setError(
+          err instanceof Error
+            ? err.message
+            : "Lỗi tải danh sách bài nộp của học sinh.",
+        );
+      } finally {
+        if (seq === subsSeqRef.current) {
+          setSubmissionsLoading(false);
+        }
       }
     },
     [studentId],
   );
 
   useEffect(() => {
-    void loadAnalytics(range);
+    setPage(1);
+    void loadAnalytics(range, 1, pageSize);
+    return () => {
+      analyticsAbortRef.current?.abort();
+      subsAbortRef.current?.abort();
+    };
+    // Chỉ reload toàn bộ analytics khi đổi studentId hoặc range
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [loadAnalytics, range]);
+
+  function handlePageChange(nextPage: number) {
+    setPage(nextPage);
+    void loadSubmissionsPage(range, nextPage, pageSize);
+  }
+
+  function handlePageSizeChange(nextSize: number) {
+    setPageSize(nextSize);
+    setPage(1);
+    void loadSubmissionsPage(range, 1, nextSize);
+  }
 
   async function handleConfirmDelete() {
     if (!deleteTarget) return;
@@ -99,7 +247,7 @@ export function StudentDetailClient({ studentId }: StudentDetailClientProps) {
       }
       setDeleteTarget(null);
       toast.success("Đã xóa bài nộp.");
-      await loadAnalytics(range);
+      await loadAnalytics(range, page, pageSize);
     } catch {
       setError("Lỗi mạng khi xóa bài nộp.");
     } finally {
@@ -327,17 +475,27 @@ export function StudentDetailClient({ studentId }: StudentDetailClientProps) {
                   Đề thi &amp; Kiểm tra
                 </h2>
                 <span className="rounded-full bg-muted px-2 py-0.5 font-mono text-xs font-semibold tabular-nums text-foreground">
-                  {data.submissions.length}
+                  {pagination.total}
                 </span>
               </div>
+              {submissionsLoading && (
+                <Loader2
+                  className="h-4 w-4 animate-spin text-muted-foreground"
+                  aria-hidden="true"
+                />
+              )}
             </div>
 
-            {data.submissions.length === 0 ? (
+            {submissions.length === 0 ? (
               <div className="p-10 text-center text-sm text-muted-foreground">
                 Học sinh chưa có bài nộp nào trong khoảng thời gian đang lọc.
               </div>
             ) : (
-              <div className="overflow-x-auto">
+              <div
+                className={`overflow-x-auto transition-opacity ${
+                  submissionsLoading ? "opacity-60" : "opacity-100"
+                }`}
+              >
                 <table className="w-full text-left text-sm">
                   <thead className="bg-muted text-xs text-muted-foreground">
                     <tr>
@@ -359,7 +517,7 @@ export function StudentDetailClient({ studentId }: StudentDetailClientProps) {
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-border">
-                    {data.submissions.map((sub) => (
+                    {submissions.map((sub) => (
                       <tr key={sub.id} className="hover:bg-background/70">
                         <td className="px-4 py-3">
                           <Link
@@ -435,6 +593,19 @@ export function StudentDetailClient({ studentId }: StudentDetailClientProps) {
               </div>
             )}
           </section>
+
+          <PaginationBar
+            page={pagination.page}
+            pageSize={pageSize}
+            total={pagination.total}
+            totalPages={pagination.totalPages}
+            itemLabel="bài nộp"
+            loading={loading || submissionsLoading}
+            pageSizeOptions={PAGE_SIZE_OPTIONS}
+            alwaysShow
+            onPageChange={handlePageChange}
+            onPageSizeChange={handlePageSizeChange}
+          />
         </>
       ) : null}
 
@@ -442,7 +613,7 @@ export function StudentDetailClient({ studentId }: StudentDetailClientProps) {
         submissionId={gradingSubmissionId}
         onClose={() => setGradingSubmissionId(null)}
         onSaved={() => {
-          void loadAnalytics(range);
+          void loadAnalytics(range, page, pageSize);
         }}
         onNavigateSubmission={(nextId) => setGradingSubmissionId(nextId)}
       />

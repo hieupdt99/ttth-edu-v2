@@ -300,6 +300,34 @@ export interface StudentAnalyticsPayload {
   progressPoints: StudentProgressPoint[];
   topWeakTopics: WeakTopicItem[];
   submissions: StudentSubmissionHistoryItem[];
+  pagination: PaginationMeta;
+}
+
+export interface ExamClassOption {
+  class_id: string | null;
+  class_name: string;
+  submission_count: number;
+}
+
+export interface ExamSubmissionRowItem {
+  id: string;
+  student_id: string;
+  student_name: string;
+  username: string;
+  class_id: string | null;
+  class_name: string;
+  attempt_number: number;
+  status: SubmissionStatus;
+  auto_score: number;
+  essay_score: number;
+  total_score: number;
+  score10: number;
+  duration_seconds: number;
+  tab_switch_count: number;
+  total_away_seconds: number;
+  started_at: string;
+  submitted_at: string;
+  graded_at: string | null;
 }
 
 export interface ExamStatsPayload {
@@ -363,37 +391,7 @@ export interface ExamStatsPayload {
     accuracyPct: number;
   }>;
   activeSessions: ActiveExamSessionItem[];
-  proctoringWarnings: Array<{
-    id: string;
-    student_name: string;
-    username: string;
-    class_name: string;
-    attempt_number: number;
-    tab_switch_count: number;
-    total_away_seconds: number;
-    total_score: number;
-    status: SubmissionStatus;
-  }>;
-  submissions: Array<{
-    id: string;
-    student_id: string;
-    student_name: string;
-    username: string;
-    class_id: string | null;
-    class_name: string;
-    attempt_number: number;
-    status: SubmissionStatus;
-    auto_score: number;
-    essay_score: number;
-    total_score: number;
-    score10: number;
-    duration_seconds: number;
-    tab_switch_count: number;
-    total_away_seconds: number;
-    started_at: string;
-    submitted_at: string;
-    graded_at: string | null;
-  }>;
+  classOptions: ExamClassOption[];
   serverNow: string;
 }
 

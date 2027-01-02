@@ -1,10 +1,11 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import {
   Activity,
   AlignLeft,
+  AlertTriangle,
   ArrowLeft,
   ArrowUpDown,
   Award,
@@ -19,10 +20,14 @@ import {
   Search,
   ShieldAlert,
   Trash2,
+  X,
 } from "lucide-react";
-import type { ExamStatsPayload } from "./types";
+import type {
+  ExamStatsPayload,
+  ExamSubmissionRowItem,
+  PaginationMeta,
+} from "./types";
 import {
-  compareVietnameseName,
   formatAnswerVisibilityBadge,
   formatDateTimeVi,
   formatDurationVi,
@@ -35,9 +40,22 @@ import { ScoreDistributionChart } from "./charts/ScoreDistributionChart";
 import { WeakTopicsList } from "./charts/WeakTopicsList";
 import { EssayGradingModal } from "./EssayGradingModal";
 import { ConfirmDeleteModal } from "./ConfirmDeleteModal";
+import { PaginationBar } from "./PaginationBar";
 import { useToast } from "@/components/ui/ToastProvider";
 
 type SortKey = "student_name" | "score_desc" | "score_asc" | "newest";
+
+const DEFAULT_PAGE_SIZE = 30;
+const PAGE_SIZE_OPTIONS = [20, 30, 50];
+const EXPORT_PAGE_SIZE = 100;
+const MAX_EXPORT_PAGES = 50;
+const MAX_EXPORT_ROWS = EXPORT_PAGE_SIZE * MAX_EXPORT_PAGES;
+
+interface ExamSubmissionsApiResponse {
+  submissions?: ExamSubmissionRowItem[];
+  pagination?: PaginationMeta;
+  error?: string;
+}
 
 interface ExamDetailClientProps {
   examId: string;
@@ -59,11 +77,27 @@ export function ExamDetailClient({ examId }: ExamDetailClientProps) {
   // Live active sessions auto-refresh switch
   const [autoRefresh, setAutoRefresh] = useState(true);
 
-  // Submissions table filters
+  // Server-side paginated submissions table state
+  const [submissions, setSubmissions] = useState<ExamSubmissionRowItem[]>([]);
+  const [submissionsLoading, setSubmissionsLoading] = useState(true);
+  const [submissionsError, setSubmissionsError] = useState<string | null>(null);
   const [onlyPendingEssay, setOnlyPendingEssay] = useState(false);
-  const [search, setSearch] = useState("");
+  const [searchInput, setSearchInput] = useState("");
+  const [debouncedSearch, setDebouncedSearch] = useState("");
   const [classFilter, setClassFilter] = useState("all");
   const [sortBy, setSortBy] = useState<SortKey>("student_name");
+  const [page, setPage] = useState(1);
+  const [pageSize, setPageSize] = useState(DEFAULT_PAGE_SIZE);
+  const [pagination, setPagination] = useState<PaginationMeta>({
+    page: 1,
+    pageSize: DEFAULT_PAGE_SIZE,
+    total: 0,
+    totalPages: 0,
+  });
+
+  // Excel export state
+  const [exporting, setExporting] = useState(false);
+  const [exportWarning, setExportWarning] = useState<string | null>(null);
 
   // Modals
   const [gradingSubmissionId, setGradingSubmissionId] = useState<string | null>(
@@ -76,8 +110,32 @@ export function ExamDetailClient({ examId }: ExamDetailClientProps) {
   } | null>(null);
   const [deleting, setDeleting] = useState(false);
 
+  const statsAbortRef = useRef<AbortController | null>(null);
+  const statsSeqRef = useRef(0);
+  const subsAbortRef = useRef<AbortController | null>(null);
+  const subsSeqRef = useRef(0);
+
+  // Debounce search input & reset to page 1 when effective query changes
+  useEffect(() => {
+    const trimmed = searchInput.trim();
+    const timer = window.setTimeout(() => {
+      setDebouncedSearch((prev) => {
+        if (prev !== trimmed) {
+          setPage(1);
+        }
+        return trimmed;
+      });
+    }, 300);
+    return () => window.clearTimeout(timer);
+  }, [searchInput]);
+
   const loadStats = useCallback(
     async (silent = false) => {
+      statsAbortRef.current?.abort();
+      const controller = new AbortController();
+      statsAbortRef.current = controller;
+      const seq = ++statsSeqRef.current;
+
       if (silent) setRefreshing(true);
       else setLoading(true);
       setError(null);
@@ -85,8 +143,11 @@ export function ExamDetailClient({ examId }: ExamDetailClientProps) {
       try {
         const res = await fetch(`/api/teacher/exams/${examId}/stats`, {
           cache: "no-store",
+          signal: controller.signal,
         });
         const rawText = await res.text();
+        if (seq !== statsSeqRef.current) return;
+
         let json: (ExamStatsPayload & { error?: string }) | null = null;
         try {
           json = JSON.parse(rawText) as ExamStatsPayload & { error?: string };
@@ -111,19 +172,87 @@ export function ExamDetailClient({ examId }: ExamDetailClientProps) {
           activeSessions: Array.isArray(json.activeSessions)
             ? json.activeSessions
             : [],
-          submissions: Array.isArray(json.submissions) ? json.submissions : [],
+          classOptions: Array.isArray(json.classOptions)
+            ? json.classOptions
+            : [],
         });
       } catch (err) {
+        if (err instanceof DOMException && err.name === "AbortError") return;
+        if (seq !== statsSeqRef.current) return;
         setError(
           err instanceof Error ? err.message : "Lỗi tải dữ liệu đề thi.",
         );
       } finally {
-        setLoading(false);
-        setRefreshing(false);
+        if (seq === statsSeqRef.current) {
+          setLoading(false);
+          setRefreshing(false);
+        }
       }
     },
     [examId],
   );
+
+  const loadSubmissions = useCallback(async () => {
+    subsAbortRef.current?.abort();
+    const controller = new AbortController();
+    subsAbortRef.current = controller;
+    const seq = ++subsSeqRef.current;
+
+    setSubmissionsLoading(true);
+    setSubmissionsError(null);
+    try {
+      const params = new URLSearchParams({
+        mode: "submissions",
+        page: String(page),
+        pageSize: String(pageSize),
+        sort: sortBy,
+      });
+      if (onlyPendingEssay) params.set("onlyPending", "true");
+      if (classFilter !== "all") params.set("classId", classFilter);
+      if (debouncedSearch) params.set("q", debouncedSearch);
+
+      const res = await fetch(
+        `/api/teacher/exams/${examId}/stats?${params.toString()}`,
+        { cache: "no-store", signal: controller.signal },
+      );
+      const json = (await res.json()) as ExamSubmissionsApiResponse;
+      if (seq !== subsSeqRef.current) return;
+
+      if (!res.ok) {
+        throw new Error(
+          json.error || "Không thể tải danh sách bài nộp của đề thi.",
+        );
+      }
+
+      const nextList = Array.isArray(json.submissions) ? json.submissions : [];
+      const nextPagination = json.pagination ?? {
+        page,
+        pageSize,
+        total: nextList.length,
+        totalPages: nextList.length > 0 ? 1 : 0,
+      };
+
+      if (nextPagination.totalPages > 0 && page > nextPagination.totalPages) {
+        setPage(nextPagination.totalPages);
+        return;
+      }
+
+      setSubmissions(nextList);
+      setPagination(nextPagination);
+    } catch (err) {
+      if (err instanceof DOMException && err.name === "AbortError") return;
+      if (seq !== subsSeqRef.current) return;
+      setSubmissionsError(
+        err instanceof Error
+          ? err.message
+          : "Lỗi tải danh sách bài nộp của đề thi.",
+      );
+    } finally {
+      if (seq === subsSeqRef.current) {
+        setSubmissionsLoading(false);
+      }
+    }
+  }, [examId, onlyPendingEssay, classFilter, debouncedSearch, sortBy, page, pageSize]);
 
   const loadActiveSessions = useCallback(async () => {
     if (
@@ -163,7 +292,17 @@ export function ExamDetailClient({ examId }: ExamDetailClientProps) {
 
   useEffect(() => {
     void loadStats(false);
+    return () => {
+      statsAbortRef.current?.abort();
+    };
   }, [loadStats]);
+
+  useEffect(() => {
+    void loadSubmissions();
+    return () => {
+      subsAbortRef.current?.abort();
+    };
+  }, [loadSubmissions]);
 
   // 30s lightweight auto-refresh for active ("Đang làm bài") sessions.
   // Automatically pauses when the browser tab is hidden and always clears interval on unmount.
@@ -189,119 +328,157 @@ export function ExamDetailClient({ examId }: ExamDetailClientProps) {
     };
   }, [autoRefresh, loadActiveSessions]);
 
-  const classOptions = useMemo(() => {
-    const subs = Array.isArray(data?.submissions) ? data.submissions : [];
-    const map = new Map<string, number>();
-    for (const sub of subs) {
-      const name = sub.class_name || "Chưa phân lớp";
-      map.set(name, (map.get(name) ?? 0) + 1);
-    }
-    return [...map.entries()].sort((a, b) => a[0].localeCompare(b[0], "vi"));
-  }, [data]);
+  function handleTogglePending() {
+    setOnlyPendingEssay((prev) => !prev);
+    setPage(1);
+  }
 
-  const filteredSubmissions = useMemo(() => {
-    const subs = Array.isArray(data?.submissions) ? data.submissions : [];
-    const q = search.trim().toLowerCase();
+  function handleClassFilterChange(value: string) {
+    setClassFilter(value);
+    setPage(1);
+  }
 
-    const list = subs.filter((sub) => {
-      if (onlyPendingEssay && sub.status !== "pending_essay") return false;
-      if (classFilter !== "all" && (sub.class_name || "Chưa phân lớp") !== classFilter) {
-        return false;
-      }
-      if (q) {
-        const hitName = (sub.student_name ?? "").toLowerCase().includes(q);
-        const hitClass = (sub.class_name ?? "").toLowerCase().includes(q);
-        const hitUser = (sub.username ?? "").toLowerCase().includes(q);
-        if (!hitName && !hitClass && !hitUser) return false;
-      }
-      return true;
-    });
+  function handleSortChange(value: SortKey) {
+    setSortBy(value);
+    setPage(1);
+  }
 
-    const sorted = [...list];
-    sorted.sort((a, b) => {
-      if (sortBy === "score_desc") return (b.score10 ?? 0) - (a.score10 ?? 0);
-      if (sortBy === "score_asc") return (a.score10 ?? 0) - (b.score10 ?? 0);
-      if (sortBy === "newest") {
-        return (
-          new Date(b.submitted_at).getTime() -
-          new Date(a.submitted_at).getTime()
-        );
-      }
-      return compareVietnameseName(
-        a.student_name ?? "Học sinh",
-        b.student_name ?? "Học sinh",
-      );
-    });
-    return sorted;
-  }, [data, onlyPendingEssay, classFilter, search, sortBy]);
+  function handlePageSizeChange(nextSize: number) {
+    setPageSize(nextSize);
+    setPage(1);
+  }
+
+  async function handleRefreshAll() {
+    await Promise.all([loadStats(true), loadSubmissions()]);
+  }
 
   async function handleExportExcel() {
-    if (!data) return;
-    const XLSX = await import("xlsx");
-    const wb = XLSX.utils.book_new();
+    if (!data || exporting || data.summary.totalSubmissions === 0) return;
 
-    const scoresSheet = XLSX.utils.aoa_to_sheet([
-      [
-        "STT",
-        "Họ và tên",
-        "Tài khoản",
-        "Lớp",
-        "Lần làm",
-        "Điểm TN",
-        "Điểm TL",
-        "Tổng điểm",
-        "Quy thang 10",
-        "Thời gian làm",
-        "Trạng thái",
-        "Rời tab (lần)",
-        "Tổng giây rời",
-        "Thời điểm nộp",
-      ],
-      ...data.submissions.map((s, idx) => [
-        idx + 1,
-        s.student_name,
-        s.username,
-        s.class_name,
-        s.attempt_number,
-        s.auto_score,
-        s.essay_score,
-        s.total_score,
-        s.score10,
-        formatDurationVi(s.duration_seconds),
-        s.status === "graded" ? "Đã chấm" : "Chờ chấm TL",
-        s.tab_switch_count,
-        s.total_away_seconds,
-        formatDateTimeVi(s.submitted_at),
-      ]),
-    ]);
-    XLSX.utils.book_append_sheet(wb, scoresSheet, "BangDiem");
+    const snapSort = sortBy;
+    setExporting(true);
+    setExportWarning(null);
+    setError(null);
 
-    const weakSheet = XLSX.utils.aoa_to_sheet([
-      [
-        "Hạng",
-        "Mã bài",
-        "Tên bài học (KNTT)",
-        "Chương",
-        "Câu hỏi",
-        "Lượt sai",
-        "Tổng lượt",
-        "Tỷ lệ sai (%)",
-      ],
-      ...data.topWeakTopics.map((t) => [
-        t.rank,
-        t.topicCode,
-        t.lessonTitle,
-        t.chapterTitle,
-        t.questionNumbers.map((n) => `Câu ${n}`).join(", "),
-        t.wrongCount,
-        t.totalAttempts,
-        t.wrongRatePct,
-      ]),
-    ]);
-    XLSX.utils.book_append_sheet(wb, weakSheet, "Top5KienThucYeu");
+    try {
+      const rowsToExport: ExamSubmissionRowItem[] = [];
+      let truncated = false;
+      let totalMatched = data.summary.totalSubmissions;
 
-    XLSX.writeFile(wb, `thong_ke_${sanitizeFilename(data.exam.title)}.xlsx`);
-    toast.success("Đã xuất báo cáo thống kê Excel.");
+      for (let p = 1; p <= MAX_EXPORT_PAGES; p += 1) {
+        const params = new URLSearchParams({
+          mode: "submissions",
+          page: String(p),
+          pageSize: String(EXPORT_PAGE_SIZE),
+          sort: snapSort,
+        });
+        const res = await fetch(
+          `/api/teacher/exams/${examId}/stats?${params.toString()}`,
+          { cache: "no-store" },
+        );
+        const json = (await res.json()) as ExamSubmissionsApiResponse;
+        if (!res.ok) {
+          throw new Error(
+            json.error || "Không thể tải đầy đủ bảng điểm để xuất Excel.",
+          );
+        }
+
+        const batch = Array.isArray(json.submissions) ? json.submissions : [];
+        rowsToExport.push(...batch);
+        if (json.pagination) {
+          totalMatched = json.pagination.total;
+          if (p >= json.pagination.totalPages) break;
+        }
+        if (batch.length < EXPORT_PAGE_SIZE) break;
+      }
+
+      if (totalMatched > MAX_EXPORT_ROWS) {
+        truncated = true;
+        rowsToExport.splice(MAX_EXPORT_ROWS);
+      }
+
+      const XLSX = await import("xlsx");
+      const wb = XLSX.utils.book_new();
+
+      const scoresSheet = XLSX.utils.aoa_to_sheet([
+        [
+          "STT",
+          "Họ và tên",
+          "Tài khoản",
+          "Lớp",
+          "Lần làm",
+          "Điểm TN",
+          "Điểm TL",
+          "Tổng điểm",
+          "Quy thang 10",
+          "Thời gian làm",
+          "Trạng thái",
+          "Rời tab (lần)",
+          "Tổng giây rời",
+          "Thời điểm nộp",
+        ],
+        ...rowsToExport.map((s, idx) => [
+          idx + 1,
+          s.student_name,
+          s.username,
+          s.class_name,
+          s.attempt_number,
+          s.auto_score,
+          s.essay_score,
+          s.total_score,
+          s.score10,
+          formatDurationVi(s.duration_seconds),
+          s.status === "graded" ? "Đã chấm" : "Chờ chấm TL",
+          s.tab_switch_count,
+          s.total_away_seconds,
+          formatDateTimeVi(s.submitted_at),
+        ]),
+      ]);
+      XLSX.utils.book_append_sheet(wb, scoresSheet, "BangDiem");
+
+      const weakSheet = XLSX.utils.aoa_to_sheet([
+        [
+          "Hạng",
+          "Mã bài",
+          "Tên bài học (KNTT)",
+          "Chương",
+          "Câu hỏi",
+          "Lượt sai",
+          "Tổng lượt",
+          "Tỷ lệ sai (%)",
+        ],
+        ...data.topWeakTopics.map((t) => [
+          t.rank,
+          t.topicCode,
+          t.lessonTitle,
+          t.chapterTitle,
+          t.questionNumbers.map((n) => `Câu ${n}`).join(", "),
+          t.wrongCount,
+          t.totalAttempts,
+          t.wrongRatePct,
+        ]),
+      ]);
+      XLSX.utils.book_append_sheet(wb, weakSheet, "Top5KienThucYeu");
+
+      XLSX.writeFile(wb, `thong_ke_${sanitizeFilename(data.exam.title)}.xlsx`);
+
+      if (truncated) {
+        const warnMsg = `Đề thi có ${totalMatched.toLocaleString("vi-VN")} bài nộp — đã xuất tối đa ${MAX_EXPORT_ROWS.toLocaleString("vi-VN")} bài vào sheet Bảng điểm (sheet Top 5 kiến thức yếu vẫn tính trên toàn bộ bài nộp).`;
+        setExportWarning(warnMsg);
+        toast.info(warnMsg);
+      } else {
+        toast.success(
+          `Đã xuất báo cáo thống kê Excel (${rowsToExport.length} bài nộp).`,
+        );
+      }
+    } catch (err) {
+      const msg =
+        err instanceof Error ? err.message : "Lỗi khi xuất báo cáo Excel.";
+      setError(msg);
+      toast.error(msg);
+    } finally {
+      setExporting(false);
+    }
   }
 
   async function handleConfirmDelete() {
@@ -319,7 +496,7 @@ export function ExamDetailClient({ examId }: ExamDetailClientProps) {
       }
       setDeleteTarget(null);
       toast.success("Đã xóa bài nộp.");
-      await loadStats(true);
+      await Promise.all([loadStats(true), loadSubmissions()]);
     } catch {
       setError("Lỗi mạng khi xóa bài nộp.");
     } finally {
@@ -368,6 +545,9 @@ export function ExamDetailClient({ examId }: ExamDetailClientProps) {
     : [];
   const activeSessions = Array.isArray(data.activeSessions)
     ? data.activeSessions
+    : [];
+  const classOptions = Array.isArray(data.classOptions)
+    ? data.classOptions
     : [];
   const qc = exam.question_counts ?? {
     total: 0,
@@ -466,15 +646,19 @@ export function ExamDetailClient({ examId }: ExamDetailClientProps) {
             <button
               type="button"
               onClick={handleExportExcel}
-              disabled={data.submissions.length === 0}
+              disabled={exporting || summary.totalSubmissions === 0}
               className="inline-flex items-center gap-1.5 rounded-lg border border-border bg-card px-3.5 py-2 text-xs font-medium text-foreground transition-colors hover:bg-muted disabled:opacity-50"
             >
-              <Download className="h-3.5 w-3.5" aria-hidden="true" />
-              <span>Xuất Excel</span>
+              {exporting ? (
+                <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
+              ) : (
+                <Download className="h-3.5 w-3.5" aria-hidden="true" />
+              )}
+              <span>{exporting ? "Đang xuất Excel..." : "Xuất Excel"}</span>
             </button>
             <button
               type="button"
-              onClick={() => void loadStats(true)}
+              onClick={() => void handleRefreshAll()}
               disabled={refreshing}
               className="inline-flex items-center gap-1.5 rounded-lg border border-border bg-card px-3.5 py-2 text-xs font-medium text-foreground transition-colors hover:bg-muted disabled:opacity-60"
             >
@@ -494,6 +678,22 @@ export function ExamDetailClient({ examId }: ExamDetailClientProps) {
           </div>
         </div>
       </section>
+
+      {exportWarning && (
+        <div className="flex items-start justify-between gap-2 rounded-lg border border-warning/40 bg-warning-soft px-4 py-2.5 text-xs text-warning">
+          <div className="flex items-start gap-2">
+            <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
+            <span>{exportWarning}</span>
+          </div>
+          <button
+            type="button"
+            onClick={() => setExportWarning(null)}
+            aria-label="Đóng"
+          >
+            <X className="h-4 w-4" aria-hidden="true" />
+          </button>
+        </div>
+      )}
 
       {error && (
         <div className="rounded-lg border border-destructive/30 bg-destructive-soft px-4 py-2.5 text-sm text-destructive">
@@ -692,7 +892,7 @@ export function ExamDetailClient({ examId }: ExamDetailClientProps) {
 
             <button
               type="button"
-              onClick={() => void loadStats(true)}
+              onClick={() => void loadActiveSessions()}
               disabled={refreshing}
               className="inline-flex items-center gap-1.5 rounded-lg border border-border bg-card px-3 py-1.5 text-xs font-medium text-foreground transition-colors hover:bg-muted disabled:opacity-60"
             >
@@ -757,7 +957,7 @@ export function ExamDetailClient({ examId }: ExamDetailClientProps) {
               Danh sách học sinh đã làm bài
             </h2>
             <span className="rounded-full bg-muted px-2.5 py-0.5 font-mono text-xs font-semibold tabular-nums text-foreground">
-              {filteredSubmissions.length} bài
+              {pagination.total} bài
             </span>
           </div>
 
@@ -765,7 +965,7 @@ export function ExamDetailClient({ examId }: ExamDetailClientProps) {
             <button
               type="button"
               aria-pressed={onlyPendingEssay}
-              onClick={() => setOnlyPendingEssay((prev) => !prev)}
+              onClick={handleTogglePending}
               className={`rounded-lg border px-3 py-1.5 text-xs font-semibold transition-colors ${
                 onlyPendingEssay
                   ? "border-warning bg-warning text-white"
@@ -782,33 +982,46 @@ export function ExamDetailClient({ examId }: ExamDetailClientProps) {
               />
               <input
                 type="text"
-                value={search}
-                onChange={(e) => setSearch(e.target.value)}
+                value={searchInput}
+                onChange={(e) => setSearchInput(e.target.value)}
                 placeholder="Tìm tên học sinh, lớp..."
-                className="w-full rounded-lg border border-border bg-background py-1.5 pl-8 pr-3 text-xs text-foreground placeholder:text-muted-foreground"
+                className="w-full rounded-lg border border-border bg-background py-1.5 pl-8 pr-7 text-xs text-foreground placeholder:text-muted-foreground"
               />
+              {searchInput && (
+                <button
+                  type="button"
+                  aria-label="Xóa từ khóa tìm kiếm"
+                  onClick={() => setSearchInput("")}
+                  className="absolute right-2 top-1/2 -translate-y-1/2 rounded p-0.5 text-muted-foreground hover:bg-muted hover:text-foreground"
+                >
+                  <X className="h-3 w-3" aria-hidden="true" />
+                </button>
+              )}
             </div>
 
             <select
               aria-label="Lọc theo lớp"
               value={classFilter}
-              onChange={(e) => setClassFilter(e.target.value)}
+              onChange={(e) => handleClassFilterChange(e.target.value)}
               className="rounded-lg border border-border bg-card px-3 py-1.5 text-xs font-medium text-foreground"
             >
               <option value="all">
-                Tất cả các lớp ({data.submissions.length})
+                Tất cả các lớp ({summary.totalSubmissions})
               </option>
-              {classOptions.map(([name, count]) => (
-                <option key={name} value={name}>
-                  {name} ({count})
-                </option>
-              ))}
+              {classOptions.map((opt) => {
+                const key = opt.class_id ?? "none";
+                return (
+                  <option key={key} value={key}>
+                    {opt.class_name} ({opt.submission_count})
+                  </option>
+                );
+              })}
             </select>
 
             <select
               aria-label="Sắp xếp danh sách"
               value={sortBy}
-              onChange={(e) => setSortBy(e.target.value as SortKey)}
+              onChange={(e) => handleSortChange(e.target.value as SortKey)}
               className="rounded-lg border border-border bg-card px-3 py-1.5 text-xs font-medium text-foreground"
             >
               <option value="student_name">Sắp xếp: STT học sinh</option>
@@ -819,12 +1032,27 @@ export function ExamDetailClient({ examId }: ExamDetailClientProps) {
           </div>
         </div>
 
-        {filteredSubmissions.length === 0 ? (
+        {submissionsError && (
+          <div className="border-b border-destructive/20 bg-destructive-soft px-5 py-2.5 text-xs text-destructive">
+            {submissionsError}
+          </div>
+        )}
+
+        {submissionsLoading && submissions.length === 0 ? (
+          <div className="flex items-center justify-center gap-2 py-12 text-sm text-muted-foreground">
+            <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />
+            <span>Đang tải danh sách bài nộp...</span>
+          </div>
+        ) : submissions.length === 0 ? (
           <div className="p-10 text-center text-sm text-muted-foreground">
             Chưa có bài nộp nào khớp bộ lọc hiện tại.
           </div>
         ) : (
-          <div className="overflow-x-auto">
+          <div
+            className={`overflow-x-auto transition-opacity ${
+              submissionsLoading ? "opacity-60" : "opacity-100"
+            }`}
+          >
             <table className="w-full text-left text-sm">
               <thead className="bg-muted text-xs text-muted-foreground">
                 <tr>
@@ -846,10 +1074,10 @@ export function ExamDetailClient({ examId }: ExamDetailClientProps) {
                 </tr>
               </thead>
               <tbody className="divide-y divide-border">
-                {filteredSubmissions.map((sub, idx) => (
+                {submissions.map((sub, idx) => (
                   <tr key={sub.id} className="hover:bg-background/70">
                     <td className="px-4 py-3 text-center font-mono text-xs tabular-nums text-muted-foreground">
-                      {idx + 1}
+                      {(pagination.page - 1) * pagination.pageSize + idx + 1}
                     </td>
                     <td className="px-4 py-3">
                       <div className="flex flex-wrap items-center gap-2">
@@ -938,11 +1166,24 @@ export function ExamDetailClient({ examId }: ExamDetailClientProps) {
         )}
       </section>
 
+      <PaginationBar
+        page={pagination.page}
+        pageSize={pageSize}
+        total={pagination.total}
+        totalPages={pagination.totalPages}
+        itemLabel="bài nộp"
+        loading={submissionsLoading}
+        pageSizeOptions={PAGE_SIZE_OPTIONS}
+        alwaysShow
+        onPageChange={setPage}
+        onPageSizeChange={handlePageSizeChange}
+      />
+
       <EssayGradingModal
         submissionId={gradingSubmissionId}
         onClose={() => setGradingSubmissionId(null)}
         onSaved={() => {
-          void loadStats(true);
+          void handleRefreshAll();
         }}
         onNavigateSubmission={(nextId) => setGradingSubmissionId(nextId)}
       />

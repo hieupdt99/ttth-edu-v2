@@ -10,17 +10,14 @@ export async function GET() {
 
   const [
     { data: classes, error: classesError },
-    { data: students, error: studentsError },
+    { data: countRows, error: countsError },
   ] = await Promise.all([
     admin
       .from("classes")
       .select("id, name, grade, created_at")
       .order("grade", { ascending: true })
       .order("name", { ascending: true }),
-    admin
-      .from("profiles")
-      .select("class_id")
-      .eq("role", "student"),
+    admin.rpc("get_class_student_counts"),
   ]);
 
   if (classesError) {
@@ -29,7 +26,8 @@ export async function GET() {
       { status: 500 },
     );
   }
-  if (studentsError) {
+  if (countsError) {
+    console.error("[classes] get_class_student_counts error:", countsError);
     return NextResponse.json(
       { error: "Không thể đếm sĩ số lớp." },
       { status: 500 },
@@ -37,9 +35,19 @@ export async function GET() {
   }
 
   const countMap = new Map<string, number>();
-  for (const s of students ?? []) {
-    if (s.class_id) {
-      countMap.set(s.class_id, (countMap.get(s.class_id) ?? 0) + 1);
+  let unassignedCount = 0;
+  let totalStudents = 0;
+  let lockedStudents = 0;
+
+  for (const row of countRows ?? []) {
+    const count = Number(row.student_count ?? 0);
+    const locked = Number(row.locked_count ?? 0);
+    totalStudents += count;
+    lockedStudents += locked;
+    if (row.class_id) {
+      countMap.set(row.class_id, count);
+    } else {
+      unassignedCount += count;
     }
   }
 
@@ -48,6 +56,9 @@ export async function GET() {
       ...cls,
       student_count: countMap.get(cls.id) ?? 0,
     })),
+    unassignedCount,
+    totalStudents,
+    lockedStudents,
   });
 }
 

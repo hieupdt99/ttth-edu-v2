@@ -8,6 +8,27 @@ import {
 } from "../_auth";
 import { createAdminClient } from "@/lib/supabase/admin";
 
+const DEFAULT_PAGE_SIZE = 30;
+const MAX_PAGE_SIZE = 100;
+
+function parsePositiveInt(raw: string | null, fallback: number): number {
+  if (!raw) return fallback;
+  const parsed = Number.parseInt(raw, 10);
+  return Number.isFinite(parsed) && parsed >= 1 ? parsed : fallback;
+}
+
+/**
+ * Làm sạch chuỗi tìm kiếm cho PostgREST `.or(...)`: loại bỏ ký tự điều khiển logic/wildcard
+ * nhưng giữ nguyên tiếng Việt có dấu và khoảng trắng.
+ */
+function sanitizePostgrestSearch(raw: string): string {
+  return raw
+    .replace(/[,()"\\*%_]/g, " ")
+    .replace(/\s+/g, " ")
+    .trim()
+    .slice(0, 100);
+}
+
 export async function GET(request: Request) {
   const auth = await requireTeacher();
   if (!auth.ok) return auth.response;
@@ -16,24 +37,66 @@ export async function GET(request: Request) {
   const classId = url.searchParams.get("classId")?.trim() || "";
   const gradeParam = url.searchParams.get("grade")?.trim() || "";
   const lockedParam = url.searchParams.get("locked")?.trim() || "";
-  const q = url.searchParams.get("q")?.trim().toLowerCase() || "";
+  const searchQuery = sanitizePostgrestSearch(url.searchParams.get("q") || "");
+
+  const page = parsePositiveInt(url.searchParams.get("page"), 1);
+  const pageSize = Math.min(
+    MAX_PAGE_SIZE,
+    parsePositiveInt(url.searchParams.get("pageSize"), DEFAULT_PAGE_SIZE),
+  );
+  const from = (page - 1) * pageSize;
+  const to = from + pageSize - 1;
+
+  const gradeNum =
+    gradeParam === "10" || gradeParam === "11" || gradeParam === "12"
+      ? Number(gradeParam)
+      : null;
+
+  const filterByClassNone = classId === "none";
+  const hasSpecificClassFilter =
+    classId !== "" && classId !== "all" && !filterByClassNone;
+
+  // Short-circuit: chưa phân lớp không thuộc khối nào, hoặc mã lớp không hợp lệ -> trả rỗng
+  if (
+    (filterByClassNone && gradeNum !== null) ||
+    (hasSpecificClassFilter && !isUuid(classId))
+  ) {
+    return NextResponse.json({
+      students: [],
+      pagination: {
+        page,
+        pageSize,
+        total: 0,
+        totalPages: 0,
+      },
+    });
+  }
 
   const admin = createAdminClient();
+  const classEmbed =
+    gradeNum !== null
+      ? "classes!profiles_class_id_fkey!inner(id, name, grade)"
+      : "classes!profiles_class_id_fkey(id, name, grade)";
 
   let query = admin
     .from("profiles")
     .select(
-      "id, full_name, username, role, class_id, is_locked, created_at, classes(id, name, grade)",
+      `id, full_name, username, role, class_id, is_locked, created_at, ${classEmbed}`,
+      { count: "exact" },
     )
     .eq("role", "student")
-    .order("created_at", { ascending: false });
+    .order("created_at", { ascending: false })
+    .order("id", { ascending: false })
+    .range(from, to);
 
-  if (classId && classId !== "all") {
-    if (classId === "none") {
-      query = query.is("class_id", null);
-    } else if (isUuid(classId)) {
-      query = query.eq("class_id", classId);
-    }
+  if (filterByClassNone) {
+    query = query.is("class_id", null);
+  } else if (hasSpecificClassFilter) {
+    query = query.eq("class_id", classId);
+  }
+
+  if (gradeNum !== null) {
+    query = query.eq("classes.grade", gradeNum);
   }
 
   if (lockedParam === "true") {
@@ -42,52 +105,54 @@ export async function GET(request: Request) {
     query = query.eq("is_locked", false);
   }
 
-  const { data, error } = await query;
+  if (searchQuery) {
+    const quotedPattern = `"*${searchQuery}*"`;
+    query = query.or(
+      `full_name.ilike.${quotedPattern},username.ilike.${quotedPattern}`,
+    );
+  }
+
+  const { data, error, count: totalCount } = await query;
 
   if (error) {
+    console.error("[students] list query error:", error);
     return NextResponse.json(
       { error: "Không thể tải danh sách học sinh." },
       { status: 500 },
     );
   }
 
-  const gradeNum =
-    gradeParam === "10" || gradeParam === "11" || gradeParam === "12"
-      ? Number(gradeParam)
-      : null;
+  const total = totalCount ?? 0;
+  const totalPages = total === 0 ? 0 : Math.ceil(total / pageSize);
 
-  const students = (data ?? [])
-    .map((row) => {
-      const clsRaw = row.classes as unknown;
-      const cls = Array.isArray(clsRaw) ? clsRaw[0] : clsRaw;
-      const classInfo =
-        cls && typeof cls === "object" && "id" in cls
-          ? (cls as { id: string; name: string; grade: number })
-          : null;
-      return {
-        id: row.id,
-        full_name: row.full_name,
-        username: row.username,
-        role: row.role,
-        class_id: row.class_id,
-        is_locked: row.is_locked,
-        created_at: row.created_at,
-        class: classInfo,
-      };
-    })
-    .filter((s) => {
-      if (gradeNum !== null && s.class?.grade !== gradeNum) {
-        return false;
-      }
-      if (q) {
-        const matchName = s.full_name.toLowerCase().includes(q);
-        const matchUser = (s.username ?? "").toLowerCase().includes(q);
-        if (!matchName && !matchUser) return false;
-      }
-      return true;
-    });
+  const students = (data ?? []).map((row) => {
+    const clsRaw = row.classes as unknown;
+    const cls = Array.isArray(clsRaw) ? clsRaw[0] : clsRaw;
+    const classInfo =
+      cls && typeof cls === "object" && "id" in cls
+        ? (cls as { id: string; name: string; grade: number })
+        : null;
+    return {
+      id: row.id,
+      full_name: row.full_name,
+      username: row.username,
+      role: row.role,
+      class_id: row.class_id,
+      is_locked: row.is_locked,
+      created_at: row.created_at,
+      class: classInfo,
+    };
+  });
 
-  return NextResponse.json({ students });
+  return NextResponse.json({
+    students,
+    pagination: {
+      page,
+      pageSize,
+      total,
+      totalPages,
+    },
+  });
 }
 
 export async function POST(request: Request) {

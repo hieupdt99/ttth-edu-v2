@@ -154,10 +154,12 @@ export interface WeakTopicEntry {
   isWrong: boolean;
 }
 
-export function buildTopWeakTopics(
-  entries: WeakTopicEntry[],
-  limit = 5,
-): WeakTopicResult[] {
+export interface WeakTopicAccumulator {
+  add: (topicCode: string, questionNumber: number, isWrong: boolean) => void;
+  toTopWeakTopics: (limit?: number) => WeakTopicResult[];
+}
+
+export function createWeakTopicAccumulator(): WeakTopicAccumulator {
   const agg = new Map<
     string,
     {
@@ -168,57 +170,71 @@ export function buildTopWeakTopics(
     }
   >();
 
+  return {
+    add(topicCode: string, questionNumber: number, isWrong: boolean) {
+      const lesson = findLessonByCode(topicCode);
+      if (!lesson) return;
+
+      let item = agg.get(topicCode);
+      if (!item) {
+        item = {
+          topicCode,
+          wrongCount: 0,
+          totalAttempts: 0,
+          questionNumbers: new Set<number>(),
+        };
+        agg.set(topicCode, item);
+      }
+
+      item.totalAttempts += 1;
+      if (isWrong) {
+        item.wrongCount += 1;
+        item.questionNumbers.add(questionNumber);
+      }
+    },
+    toTopWeakTopics(limit = 5): WeakTopicResult[] {
+      return [...agg.values()]
+        .filter((item) => item.wrongCount > 0 && item.totalAttempts > 0)
+        .map((item) => {
+          const lesson = findLessonByCode(item.topicCode)!;
+          return {
+            rank: 0,
+            topicCode: item.topicCode,
+            lessonTitle: `Bài ${lesson.lessonNumber}: ${lesson.title}`,
+            chapterTitle: `Chương ${lesson.chapterRoman}: ${lesson.chapterTitle}`,
+            grade: lesson.grade,
+            wrongCount: item.wrongCount,
+            totalAttempts: item.totalAttempts,
+            wrongRatePct: Number(
+              ((item.wrongCount / item.totalAttempts) * 100).toFixed(1),
+            ),
+            questionNumbers: [...item.questionNumbers].sort((a, b) => a - b),
+          };
+        })
+        .sort((a, b) => {
+          if (b.wrongRatePct !== a.wrongRatePct) {
+            return b.wrongRatePct - a.wrongRatePct;
+          }
+          if (b.wrongCount !== a.wrongCount) {
+            return b.wrongCount - a.wrongCount;
+          }
+          return a.topicCode.localeCompare(b.topicCode);
+        })
+        .slice(0, limit)
+        .map((item, idx) => ({ ...item, rank: idx + 1 }));
+    },
+  };
+}
+
+export function buildTopWeakTopics(
+  entries: WeakTopicEntry[],
+  limit = 5,
+): WeakTopicResult[] {
+  const acc = createWeakTopicAccumulator();
   for (const entry of entries) {
-    const lesson = findLessonByCode(entry.topicCode);
-    if (!lesson) continue;
-
-    let item = agg.get(entry.topicCode);
-    if (!item) {
-      item = {
-        topicCode: entry.topicCode,
-        wrongCount: 0,
-        totalAttempts: 0,
-        questionNumbers: new Set<number>(),
-      };
-      agg.set(entry.topicCode, item);
-    }
-
-    item.totalAttempts += 1;
-    if (entry.isWrong) {
-      item.wrongCount += 1;
-      item.questionNumbers.add(entry.questionNumber);
-    }
+    acc.add(entry.topicCode, entry.questionNumber, entry.isWrong);
   }
-
-  return [...agg.values()]
-    .filter((item) => item.wrongCount > 0 && item.totalAttempts > 0)
-    .map((item) => {
-      const lesson = findLessonByCode(item.topicCode)!;
-      return {
-        rank: 0,
-        topicCode: item.topicCode,
-        lessonTitle: `Bài ${lesson.lessonNumber}: ${lesson.title}`,
-        chapterTitle: `Chương ${lesson.chapterRoman}: ${lesson.chapterTitle}`,
-        grade: lesson.grade,
-        wrongCount: item.wrongCount,
-        totalAttempts: item.totalAttempts,
-        wrongRatePct: Number(
-          ((item.wrongCount / item.totalAttempts) * 100).toFixed(1),
-        ),
-        questionNumbers: [...item.questionNumbers].sort((a, b) => a - b),
-      };
-    })
-    .sort((a, b) => {
-      if (b.wrongRatePct !== a.wrongRatePct) {
-        return b.wrongRatePct - a.wrongRatePct;
-      }
-      if (b.wrongCount !== a.wrongCount) {
-        return b.wrongCount - a.wrongCount;
-      }
-      return a.topicCode.localeCompare(b.topicCode);
-    })
-    .slice(0, limit)
-    .map((item, idx) => ({ ...item, rank: idx + 1 }));
+  return acc.toTopWeakTopics(limit);
 }
 
 export function buildScoreBuckets10(scores10: number[]): ScoreBucket10[] {

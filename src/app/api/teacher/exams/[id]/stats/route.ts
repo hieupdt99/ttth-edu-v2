@@ -1,29 +1,298 @@
 import { NextResponse } from "next/server";
 import { isUuid, requireTeacher } from "../../../_auth";
 import {
-  buildScoreBuckets10,
-  buildTopWeakTopics,
-  computeDurationSeconds,
   computeExamMaxPoints,
-  computeMedian,
+  createWeakTopicAccumulator,
   evaluateQuestionAttempt,
   extractTopicCode5,
-  normalizeToTen,
-  type WeakTopicEntry,
+  type AnalyticsQuestionInput,
+  type ScoreBucket10,
 } from "../../../_analytics";
 import { createAdminClient } from "@/lib/supabase/admin";
 import { DIFFICULTY_LABELS, findLessonByCode } from "@/lib/curriculum/kntt";
 import type {
   DifficultyLevel,
   EssayGradeItem,
+  Json,
   SubmissionStatus,
 } from "@/types/database";
 
 export const dynamic = "force-dynamic";
 
 type RouteContext = { params: Promise<{ id: string }> };
+type ExamSortKey = "student_name" | "score_desc" | "score_asc" | "newest";
 
 const ACTIVE_SESSION_GRACE_MS = 120_000;
+const ACTIVE_SESSION_GRACE_SECONDS = Math.round(ACTIVE_SESSION_GRACE_MS / 1000);
+const DEFAULT_SUBMISSIONS_PAGE_SIZE = 30;
+const MAX_SUBMISSIONS_PAGE_SIZE = 100;
+const SUB_SCAN_BATCH_SIZE = 200;
+const MAX_SUB_SCAN_BATCHES = 100;
+const QUESTION_KEYSET_BATCH_SIZE = 500;
+
+const VALID_SORT_KEYS = new Set<ExamSortKey>([
+  "student_name",
+  "score_desc",
+  "score_asc",
+  "newest",
+]);
+
+function parsePositiveInt(raw: string | null, fallback: number): number {
+  if (!raw) return fallback;
+  const parsed = Number.parseInt(raw, 10);
+  return Number.isFinite(parsed) && parsed >= 1 ? parsed : fallback;
+}
+
+function parseNullableNumber(val: unknown): number | null {
+  if (val === null || val === undefined || val === "") return null;
+  const n = Number(val);
+  return Number.isFinite(n) ? n : null;
+}
+
+interface RawActiveSessionRow {
+  id: string;
+  student_id: string;
+  student_name: string;
+  username: string;
+  class_name: string;
+  attempt_number: number;
+  started_at: string;
+}
+
+function mapActiveSessionRows(
+  rows: RawActiveSessionRow[],
+  nowMs: number,
+  durationLimitMs: number,
+) {
+  return rows
+    .filter((sess) => Number.isFinite(Date.parse(sess.started_at)))
+    .map((sess) => {
+      const startedMs = Date.parse(sess.started_at);
+      const elapsedSeconds = Math.max(
+        0,
+        Math.round((nowMs - startedMs) / 1000),
+      );
+      const remainingSeconds = Math.max(
+        0,
+        Math.round((durationLimitMs - (nowMs - startedMs)) / 1000),
+      );
+
+      return {
+        id: sess.id,
+        student_id: sess.student_id,
+        student_name: sess.student_name || "Học sinh",
+        username: sess.username || "",
+        class_name: sess.class_name || "Chưa phân lớp",
+        attempt_number: sess.attempt_number,
+        started_at: sess.started_at,
+        elapsed_seconds: elapsedSeconds,
+        remaining_seconds: remainingSeconds,
+        tab_switch_count: 0,
+      };
+    });
+}
+
+interface RawExamSubmissionItem {
+  id?: unknown;
+  student_id?: unknown;
+  student_name?: unknown;
+  username?: unknown;
+  class_id?: unknown;
+  class_name?: unknown;
+  attempt_number?: unknown;
+  status?: unknown;
+  auto_score?: unknown;
+  essay_score?: unknown;
+  total_score?: unknown;
+  score10?: unknown;
+  duration_seconds?: unknown;
+  tab_switch_count?: unknown;
+  total_away_seconds?: unknown;
+  started_at?: unknown;
+  submitted_at?: unknown;
+  graded_at?: unknown;
+}
+
+function normalizeExamSubmissionPageItems(rawItems: Json | null | undefined) {
+  const arr = Array.isArray(rawItems) ? (rawItems as RawExamSubmissionItem[]) : [];
+  return arr.map((item) => ({
+    id: String(item.id ?? ""),
+    student_id: String(item.student_id ?? ""),
+    student_name:
+      typeof item.student_name === "string" && item.student_name
+        ? item.student_name
+        : "Học sinh",
+    username: typeof item.username === "string" ? item.username : "",
+    class_id:
+      typeof item.class_id === "string" && item.class_id ? item.class_id : null,
+    class_name:
+      typeof item.class_name === "string" && item.class_name
+        ? item.class_name
+        : "Chưa phân lớp",
+    attempt_number: Number(item.attempt_number ?? 1),
+    status: (item.status === "pending_essay"
+      ? "pending_essay"
+      : "graded") as SubmissionStatus,
+    auto_score: Number(item.auto_score ?? 0),
+    essay_score: Number(item.essay_score ?? 0),
+    total_score: Number(item.total_score ?? 0),
+    score10: Number(item.score10 ?? 0),
+    duration_seconds: Math.max(0, Number(item.duration_seconds ?? 0)),
+    tab_switch_count: Number(item.tab_switch_count ?? 0),
+    total_away_seconds: Number(item.total_away_seconds ?? 0),
+    started_at: String(item.started_at ?? ""),
+    submitted_at: String(item.submitted_at ?? ""),
+    graded_at:
+      typeof item.graded_at === "string" && item.graded_at
+        ? item.graded_at
+        : null,
+  }));
+}
+
+interface ExamQuestionStatsRow extends AnalyticsQuestionInput {
+  difficulty: string | null;
+}
+
+async function fetchAllExamQuestionsSorted(
+  admin: ReturnType<typeof createAdminClient>,
+  examId: string,
+): Promise<ExamQuestionStatsRow[]> {
+  const collected: ExamQuestionStatsRow[] = [];
+  let lastQId: string | null = null;
+
+  for (let iter = 0; iter < 50; iter += 1) {
+    let qQuery = admin
+      .from("exam_questions")
+      .select(
+        "id, order_index, part_type, max_points, topic_code, difficulty, id6_code, options, correct_answer",
+      )
+      .eq("exam_id", examId)
+      .order("id", { ascending: true })
+      .limit(QUESTION_KEYSET_BATCH_SIZE);
+
+    if (lastQId) {
+      qQuery = qQuery.gt("id", lastQId);
+    }
+
+    const { data, error } = await qQuery;
+    if (error) throw error;
+
+    const batch = data ?? [];
+    for (const q of batch) {
+      collected.push({
+        id: q.id,
+        order_index: q.order_index,
+        part_type: q.part_type,
+        max_points: Number(q.max_points ?? 0),
+        topic_code: q.topic_code,
+        difficulty: q.difficulty,
+        id6_code: q.id6_code,
+        options: q.options,
+        correct_answer: q.correct_answer,
+      });
+    }
+
+    if (batch.length < QUESTION_KEYSET_BATCH_SIZE) break;
+    lastQId = batch[batch.length - 1].id;
+  }
+
+  collected.sort(
+    (a, b) => a.order_index - b.order_index || a.id.localeCompare(b.id),
+  );
+  return collected;
+}
+
+function buildBucketsFromSummary(
+  row: {
+    bucket_0_2: number;
+    bucket_2_4: number;
+    bucket_4_5: number;
+    bucket_5_6_5: number;
+    bucket_6_5_8: number;
+    bucket_8_9: number;
+    bucket_9_10: number;
+  } | null,
+  totalSubmissions: number,
+): ScoreBucket10[] {
+  const defs: Array<{
+    key: string;
+    label: string;
+    min: number;
+    max: number;
+    isPass: boolean;
+    count: number;
+  }> = [
+    {
+      key: "0-2",
+      label: "0–2",
+      min: 0,
+      max: 2,
+      isPass: false,
+      count: Number(row?.bucket_0_2 ?? 0),
+    },
+    {
+      key: "2-4",
+      label: "2–4",
+      min: 2,
+      max: 4,
+      isPass: false,
+      count: Number(row?.bucket_2_4 ?? 0),
+    },
+    {
+      key: "4-5",
+      label: "4–5",
+      min: 4,
+      max: 5,
+      isPass: false,
+      count: Number(row?.bucket_4_5 ?? 0),
+    },
+    {
+      key: "5-6.5",
+      label: "5–6.5",
+      min: 5,
+      max: 6.5,
+      isPass: true,
+      count: Number(row?.bucket_5_6_5 ?? 0),
+    },
+    {
+      key: "6.5-8",
+      label: "6.5–8",
+      min: 6.5,
+      max: 8,
+      isPass: true,
+      count: Number(row?.bucket_6_5_8 ?? 0),
+    },
+    {
+      key: "8-9",
+      label: "8–9",
+      min: 8,
+      max: 9,
+      isPass: true,
+      count: Number(row?.bucket_8_9 ?? 0),
+    },
+    {
+      key: "9-10",
+      label: "9–10",
+      min: 9,
+      max: 10,
+      isPass: true,
+      count: Number(row?.bucket_9_10 ?? 0),
+    },
+  ];
+
+  return defs.map((d) => ({
+    key: d.key,
+    label: d.label,
+    min: d.min,
+    max: d.max,
+    count: d.count,
+    pct:
+      totalSubmissions > 0
+        ? Number(((d.count / totalSubmissions) * 100).toFixed(1))
+        : 0,
+    isPass: d.isPass,
+  }));
+}
 
 export async function GET(request: Request, context: RouteContext) {
   try {
@@ -39,107 +308,171 @@ export async function GET(request: Request, context: RouteContext) {
     }
 
     const url = new URL(request.url);
-    const mode = url.searchParams.get("mode");
+    const mode = url.searchParams.get("mode")?.trim() || "";
     const admin = createAdminClient();
 
-  // Lightweight polling mode for the 30s "Đang làm bài" live monitor:
-  // NEVER pulls exam_questions, answers, focus_logs, essay_grades, or full exam_submissions.
-  if (mode === "active") {
-    const { data: exam, error: examError } = await admin
-      .from("mock_exams")
-      .select("id, status, duration_minutes, close_at")
-      .eq("id", id)
-      .maybeSingle();
+    // -------------------------------------------------------------------------
+    // Nhánh 1 (GIỮ NGUYÊN DB-4): Polling nhẹ 30s cho danh sách "Đang làm bài"
+    // -------------------------------------------------------------------------
+    if (mode === "active") {
+      const { data: exam, error: examError } = await admin
+        .from("mock_exams")
+        .select("id, status, duration_minutes, close_at")
+        .eq("id", id)
+        .maybeSingle();
 
-    if (examError) {
-      console.error("[stats?mode=active] examError:", examError);
-      return NextResponse.json(
-        { error: "Lỗi cơ sở dữ liệu khi tải thông tin đề thi thử." },
-        { status: 500 },
+      if (examError) {
+        console.error("[stats?mode=active] examError:", examError);
+        return NextResponse.json(
+          { error: "Lỗi cơ sở dữ liệu khi tải thông tin đề thi thử." },
+          { status: 500 },
+        );
+      }
+
+      if (!exam) {
+        return NextResponse.json(
+          { error: "Không tìm thấy đề thi thử." },
+          { status: 404 },
+        );
+      }
+
+      const now = new Date();
+      const nowIso = now.toISOString();
+      const nowMs = now.getTime();
+      const closeMs = exam.close_at ? Date.parse(exam.close_at) : null;
+      const durationLimitMs = exam.duration_minutes * 60_000;
+
+      if (
+        exam.status !== "published" ||
+        (closeMs !== null && nowMs > closeMs + ACTIVE_SESSION_GRACE_MS)
+      ) {
+        return NextResponse.json({
+          activeSessions: [],
+          serverNow: nowIso,
+        });
+      }
+
+      const { data: sessionRows, error: sessionsRpcError } = await admin.rpc(
+        "get_active_exam_sessions",
+        {
+          p_exam_id: id,
+          p_now: nowIso,
+          p_grace_seconds: ACTIVE_SESSION_GRACE_SECONDS,
+        },
       );
-    }
 
-    if (!exam) {
-      return NextResponse.json(
-        { error: "Không tìm thấy đề thi thử." },
-        { status: 404 },
+      if (sessionsRpcError) {
+        console.error(
+          "[stats?mode=active] get_active_exam_sessions error:",
+          sessionsRpcError,
+        );
+        return NextResponse.json(
+          { error: "Không thể tải danh sách học sinh đang làm bài." },
+          { status: 500 },
+        );
+      }
+
+      const activeSessions = mapActiveSessionRows(
+        sessionRows ?? [],
+        nowMs,
+        durationLimitMs,
       );
-    }
 
-    const now = new Date();
-    const nowIso = now.toISOString();
-    const nowMs = now.getTime();
-    const closeMs = exam.close_at ? Date.parse(exam.close_at) : null;
-    const durationLimitMs = exam.duration_minutes * 60_000;
-
-    if (
-      exam.status !== "published" ||
-      (closeMs !== null && nowMs > closeMs + ACTIVE_SESSION_GRACE_MS)
-    ) {
       return NextResponse.json({
-        activeSessions: [],
+        activeSessions,
         serverNow: nowIso,
       });
     }
 
-    const { data: sessionRows, error: sessionsRpcError } = await admin.rpc(
-      "get_active_exam_sessions",
-      {
-        p_exam_id: id,
-        p_now: nowIso,
-        p_grace_seconds: Math.round(ACTIVE_SESSION_GRACE_MS / 1000),
-      },
-    );
+    // -------------------------------------------------------------------------
+    // Nhánh 2 (DB-6): Phân trang, lọc & sắp xếp server-side cho bảng bài nộp
+    // -------------------------------------------------------------------------
+    if (mode === "submissions") {
+      const onlyPending = url.searchParams.get("onlyPending") === "true";
+      const classId = url.searchParams.get("classId")?.trim() || "all";
+      const q = (url.searchParams.get("q") || "").trim().slice(0, 100);
+      const rawSort = url.searchParams.get("sort")?.trim() || "student_name";
+      const sort: ExamSortKey = VALID_SORT_KEYS.has(rawSort as ExamSortKey)
+        ? (rawSort as ExamSortKey)
+        : "student_name";
+      const page = parsePositiveInt(url.searchParams.get("page"), 1);
+      const pageSize = Math.min(
+        MAX_SUBMISSIONS_PAGE_SIZE,
+        parsePositiveInt(
+          url.searchParams.get("pageSize"),
+          DEFAULT_SUBMISSIONS_PAGE_SIZE,
+        ),
+      );
 
-    if (sessionsRpcError) {
-      console.error(
-        "[stats?mode=active] get_active_exam_sessions error:",
-        sessionsRpcError,
-      );
-      return NextResponse.json(
-        { error: "Không thể tải danh sách học sinh đang làm bài." },
-        { status: 500 },
-      );
+      const [examRes, pageRes] = await Promise.all([
+        admin.from("mock_exams").select("id").eq("id", id).maybeSingle(),
+        admin.rpc("get_exam_submissions_page", {
+          p_exam_id: id,
+          p_only_pending: onlyPending,
+          p_class_filter: classId || "all",
+          p_search: q,
+          p_sort: sort,
+          p_page: page,
+          p_page_size: pageSize,
+        }),
+      ]);
+
+      if (examRes.error) {
+        console.error("[stats?mode=submissions] examError:", examRes.error);
+        return NextResponse.json(
+          { error: "Lỗi cơ sở dữ liệu khi tải thông tin đề thi thử." },
+          { status: 500 },
+        );
+      }
+
+      if (!examRes.data) {
+        return NextResponse.json(
+          { error: "Không tìm thấy đề thi thử." },
+          { status: 404 },
+        );
+      }
+
+      if (pageRes.error) {
+        console.error(
+          "[stats?mode=submissions] get_exam_submissions_page error:",
+          pageRes.error,
+        );
+        return NextResponse.json(
+          { error: "Không thể tải danh sách bài nộp của đề thi." },
+          { status: 500 },
+        );
+      }
+
+      const row = Array.isArray(pageRes.data) ? pageRes.data[0] : null;
+      const total = Number(row?.total_count ?? 0);
+      const totalPages = total === 0 ? 0 : Math.ceil(total / pageSize);
+      const submissions = normalizeExamSubmissionPageItems(row?.items);
+
+      return NextResponse.json({
+        submissions,
+        pagination: {
+          page,
+          pageSize,
+          total,
+          totalPages,
+        },
+      });
     }
 
-    const activeSessions = (sessionRows ?? [])
-      .filter((sess) => Number.isFinite(Date.parse(sess.started_at)))
-      .map((sess) => {
-        const startedMs = Date.parse(sess.started_at);
-        const elapsedSeconds = Math.max(
-          0,
-          Math.round((nowMs - startedMs) / 1000),
-        );
-        const remainingSeconds = Math.max(
-          0,
-          Math.round((durationLimitMs - (nowMs - startedMs)) / 1000),
-        );
-
-        return {
-          id: sess.id,
-          student_id: sess.student_id,
-          student_name: sess.student_name || "Học sinh",
-          username: sess.username || "",
-          class_name: sess.class_name || "Chưa phân lớp",
-          attempt_number: sess.attempt_number,
-          started_at: sess.started_at,
-          elapsed_seconds: elapsedSeconds,
-          remaining_seconds: remainingSeconds,
-          tab_switch_count: 0,
-        };
-      });
-
-    return NextResponse.json({
-      activeSessions,
-      serverNow: nowIso,
-    });
-  }
+    // -------------------------------------------------------------------------
+    // Nhánh 3 (DB-6): Full Stats — SQL RPC cho KPI/median/phổ điểm/lớp +
+    //                 Keyset chunked scan trên Node cho topWeakTopics/topics/difficulties
+    // -------------------------------------------------------------------------
+    const now = new Date();
+    const nowIso = now.toISOString();
+    const nowMs = now.getTime();
 
     const [
       { data: exam, error: examError },
-      { data: questions, error: qError },
-      { data: submissions, error: subsError },
-      { data: openSessionsRaw, error: sessionsError },
+      qList,
+      { data: summaryRows, error: summaryError },
+      { data: classCountRows, error: classCountError },
+      { data: sessionRows, error: sessionsRpcError },
     ] = await Promise.all([
       admin
         .from("mock_exams")
@@ -148,28 +481,14 @@ export async function GET(request: Request, context: RouteContext) {
         )
         .eq("id", id)
         .maybeSingle(),
-      admin
-        .from("exam_questions")
-        .select(
-          "id, order_index, part_type, max_points, topic_code, difficulty, id6_code, options, correct_answer",
-        )
-        .eq("exam_id", id)
-        .order("order_index", { ascending: true }),
-      admin
-        .from("exam_submissions")
-        .select(
-          "id, student_id, attempt_number, status, answers, auto_score, essay_score, total_score, essay_grades, tab_switch_count, total_away_seconds, started_at, submitted_at, graded_at, profiles(id, full_name, username, class_id, classes(id, name, grade))",
-        )
-        .eq("exam_id", id)
-        .order("submitted_at", { ascending: false }),
-      admin
-        .from("exam_attempt_sessions")
-        .select(
-          "id, exam_id, student_id, attempt_number, started_at, profiles(id, full_name, username, classes(id, name, grade))",
-        )
-        .eq("exam_id", id)
-        .is("submitted_at", null)
-        .order("started_at", { ascending: false }),
+      fetchAllExamQuestionsSorted(admin, id),
+      admin.rpc("get_exam_full_stats_summary", { p_exam_id: id }),
+      admin.rpc("get_exam_submission_class_counts", { p_exam_id: id }),
+      admin.rpc("get_active_exam_sessions", {
+        p_exam_id: id,
+        p_now: nowIso,
+        p_grace_seconds: ACTIVE_SESSION_GRACE_SECONDS,
+      }),
     ]);
 
     if (examError) {
@@ -187,158 +506,159 @@ export async function GET(request: Request, context: RouteContext) {
       );
     }
 
-    if (qError) {
-      console.error("[stats] qError:", qError);
+    if (summaryError) {
+      console.error("[stats] get_exam_full_stats_summary error:", summaryError);
       return NextResponse.json(
-        { error: "Lỗi cơ sở dữ liệu khi tải danh sách câu hỏi." },
+        { error: "Lỗi cơ sở dữ liệu khi tổng hợp thống kê đề thi." },
         { status: 500 },
       );
     }
 
-    if (subsError) {
-      console.error("[stats] subsError:", subsError);
-      return NextResponse.json(
-        { error: "Lỗi cơ sở dữ liệu khi tải danh sách bài nộp." },
-        { status: 500 },
+    if (classCountError) {
+      console.warn(
+        "[stats] get_exam_submission_class_counts error (fallback empty):",
+        classCountError,
       );
     }
 
-    if (sessionsError) {
-      console.warn("[stats] sessionsError (fallback to empty):", sessionsError);
+    if (sessionsRpcError) {
+      console.warn(
+        "[stats] get_active_exam_sessions error (fallback empty):",
+        sessionsRpcError,
+      );
     }
-    const openSessions = sessionsError ? [] : (openSessionsRaw ?? []);
 
-  const qList = questions ?? [];
-  const subList = submissions ?? [];
-
-  const questionCounts = {
-    total: qList.length,
-    mcq: 0,
-    true_false: 0,
-    short_answer: 0,
-    essay: 0,
-    totalPoints: computeExamMaxPoints(
-      qList.map((q) => ({ max_points: Number(q.max_points ?? 0) })),
-      exam.scoring_config,
-    ),
-  };
-  for (const q of qList) {
-    if (q.part_type === "mcq") questionCounts.mcq += 1;
-    else if (q.part_type === "true_false") questionCounts.true_false += 1;
-    else if (q.part_type === "short_answer") questionCounts.short_answer += 1;
-    else if (q.part_type === "essay") questionCounts.essay += 1;
-  }
-
-  const examMaxPoints = questionCounts.totalPoints;
-  const uniqueStudents = new Set(subList.map((s) => s.student_id)).size;
-  const gradedSubs = subList.filter((s) => s.status === "graded");
-  const pendingCount = subList.filter((s) => s.status === "pending_essay").length;
-
-  const scores10Sorted = subList
-    .map((s) => normalizeToTen(Number(s.total_score ?? 0), examMaxPoints))
-    .sort((a, b) => a - b);
-
-  const avgScore =
-    scores10Sorted.length > 0
-      ? Number(
-          (
-            scores10Sorted.reduce((sum, val) => sum + val, 0) /
-            scores10Sorted.length
-          ).toFixed(2),
-        )
-      : null;
-  const minScore = scores10Sorted.length > 0 ? scores10Sorted[0] : null;
-  const maxScore =
-    scores10Sorted.length > 0
-      ? scores10Sorted[scores10Sorted.length - 1]
-      : null;
-  const medianScore = computeMedian(scores10Sorted);
-  const passCount = scores10Sorted.filter((s) => s >= 5).length;
-  const passRatePct =
-    scores10Sorted.length > 0
-      ? Number(((passCount / scores10Sorted.length) * 100).toFixed(1))
-      : 0;
-  const goodCount = scores10Sorted.filter((s) => s >= 8).length;
-  const goodRatePct =
-    scores10Sorted.length > 0
-      ? Number(((goodCount / scores10Sorted.length) * 100).toFixed(1))
-      : 0;
-
-  const buckets = buildScoreBuckets10(scores10Sorted);
-
-  // Topic & difficulty breakdown across all submitted answers
-  const weakEntries: WeakTopicEntry[] = [];
-  const topicAgg = new Map<
-    string,
-    {
-      topicCode: string;
-      lessonTitle: string;
-      chapterTitle: string;
-      grade: number | null;
-      questionCount: number;
-      earnedSum: number;
-      maxSum: number;
-      attempts: number;
+    const questionCounts = {
+      total: qList.length,
+      mcq: 0,
+      true_false: 0,
+      short_answer: 0,
+      essay: 0,
+      totalPoints: computeExamMaxPoints(
+        qList.map((q) => ({ max_points: q.max_points })),
+        exam.scoring_config,
+      ),
+    };
+    for (const q of qList) {
+      if (q.part_type === "mcq") questionCounts.mcq += 1;
+      else if (q.part_type === "true_false") questionCounts.true_false += 1;
+      else if (q.part_type === "short_answer") questionCounts.short_answer += 1;
+      else if (q.part_type === "essay") questionCounts.essay += 1;
     }
-  >();
 
-  const diffAgg = new Map<
-    DifficultyLevel,
-    {
-      difficulty: DifficultyLevel;
-      label: string;
-      questionCount: number;
-      earnedSum: number;
-      maxSum: number;
-      attempts: number;
-    }
-  >([
-    [
-      "B",
+    const summaryRow = Array.isArray(summaryRows) ? summaryRows[0] : null;
+    const totalSubmissions = Number(summaryRow?.total_submissions ?? 0);
+    const avgScore = parseNullableNumber(summaryRow?.avg_score);
+    const minScore = parseNullableNumber(summaryRow?.min_score);
+    const maxScore = parseNullableNumber(summaryRow?.max_score);
+    const medianScore = parseNullableNumber(summaryRow?.median_score);
+    const passCount = Number(summaryRow?.pass_count ?? 0);
+    const passRatePct = Number(summaryRow?.pass_rate_pct ?? 0);
+    const goodCount = Number(summaryRow?.good_count ?? 0);
+    const goodRatePct = Number(summaryRow?.good_rate_pct ?? 0);
+
+    const summary = {
+      totalSubmissions,
+      uniqueStudents: Number(summaryRow?.unique_students ?? 0),
+      gradedCount: Number(summaryRow?.graded_count ?? 0),
+      pendingCount: Number(summaryRow?.pending_count ?? 0),
+      avgScore,
+      minScore,
+      maxScore,
+      medianScore,
+      passCount,
+      passRatePct: Number.isFinite(passRatePct) ? passRatePct : 0,
+      goodCount,
+      goodRatePct: Number.isFinite(goodRatePct) ? goodRatePct : 0,
+      proctoringWarningCount: Number(summaryRow?.proctoring_warning_count ?? 0),
+    };
+
+    const buckets = buildBucketsFromSummary(summaryRow, totalSubmissions);
+
+    const classOptions = (classCountError ? [] : (classCountRows ?? [])).map(
+      (c) => ({
+        class_id: c.class_id ?? null,
+        class_name: c.class_name || "Chưa phân lớp",
+        submission_count: Number(c.submission_count ?? 0),
+      }),
+    );
+
+    const closeMs = exam.close_at ? Date.parse(exam.close_at) : null;
+    const durationLimitMs = exam.duration_minutes * 60_000;
+    const activeSessions =
+      exam.status !== "published" ||
+      (closeMs !== null && nowMs > closeMs + ACTIVE_SESSION_GRACE_MS) ||
+      sessionsRpcError
+        ? []
+        : mapActiveSessionRows(sessionRows ?? [], nowMs, durationLimitMs);
+
+    // Khởi tạo bảng tổng hợp chủ đề & mức độ (kể cả khi 0 bài nộp)
+    const weakAcc = createWeakTopicAccumulator();
+    const topicAgg = new Map<
+      string,
       {
-        difficulty: "B",
-        label: DIFFICULTY_LABELS.B,
-        questionCount: 0,
-        earnedSum: 0,
-        maxSum: 0,
-        attempts: 0,
-      },
-    ],
-    [
-      "H",
+        topicCode: string;
+        lessonTitle: string;
+        chapterTitle: string;
+        grade: number | null;
+        questionCount: number;
+        earnedSum: number;
+        maxSum: number;
+        attempts: number;
+      }
+    >();
+
+    const diffAgg = new Map<
+      DifficultyLevel,
       {
-        difficulty: "H",
-        label: DIFFICULTY_LABELS.H,
-        questionCount: 0,
-        earnedSum: 0,
-        maxSum: 0,
-        attempts: 0,
-      },
-    ],
-    [
-      "V",
-      {
-        difficulty: "V",
-        label: DIFFICULTY_LABELS.V,
-        questionCount: 0,
-        earnedSum: 0,
-        maxSum: 0,
-        attempts: 0,
-      },
-    ],
-  ]);
+        difficulty: DifficultyLevel;
+        label: string;
+        questionCount: number;
+        earnedSum: number;
+        maxSum: number;
+        attempts: number;
+      }
+    >([
+      [
+        "B",
+        {
+          difficulty: "B",
+          label: DIFFICULTY_LABELS.B,
+          questionCount: 0,
+          earnedSum: 0,
+          maxSum: 0,
+          attempts: 0,
+        },
+      ],
+      [
+        "H",
+        {
+          difficulty: "H",
+          label: DIFFICULTY_LABELS.H,
+          questionCount: 0,
+          earnedSum: 0,
+          maxSum: 0,
+          attempts: 0,
+        },
+      ],
+      [
+        "V",
+        {
+          difficulty: "V",
+          label: DIFFICULTY_LABELS.V,
+          questionCount: 0,
+          earnedSum: 0,
+          maxSum: 0,
+          attempts: 0,
+        },
+      ],
+    ]);
 
-  const seenTopicQuestions = new Set<string>();
-  const seenDiffQuestions = new Set<string>();
-
-  for (const q of qList) {
-    const code5 = extractTopicCode5(q);
-    const topicKey = code5 ?? "UNCLASSIFIED";
-
-    if (!seenTopicQuestions.has(q.id)) {
-      seenTopicQuestions.add(q.id);
+    const qMeta = qList.map((q, idx) => {
+      const code5 = extractTopicCode5(q);
+      const topicKey = code5 ?? "UNCLASSIFIED";
       const lesson = code5 ? findLessonByCode(code5) : null;
-      const cur = topicAgg.get(topicKey) ?? {
+      const curTopic = topicAgg.get(topicKey) ?? {
         topicCode: topicKey,
         lessonTitle: lesson
           ? `Bài ${lesson.lessonNumber}: ${lesson.title}`
@@ -352,244 +672,150 @@ export async function GET(request: Request, context: RouteContext) {
         maxSum: 0,
         attempts: 0,
       };
-      cur.questionCount += 1;
-      topicAgg.set(topicKey, cur);
-    }
+      curTopic.questionCount += 1;
+      topicAgg.set(topicKey, curTopic);
 
-    if (
-      q.difficulty &&
-      (q.difficulty === "B" || q.difficulty === "H" || q.difficulty === "V") &&
-      !seenDiffQuestions.has(q.id)
-    ) {
-      seenDiffQuestions.add(q.id);
-      const d = diffAgg.get(q.difficulty);
-      if (d) d.questionCount += 1;
-    }
-
-    const qInput = {
-      id: q.id,
-      order_index: q.order_index,
-      part_type: q.part_type,
-      max_points: Number(q.max_points ?? 0),
-      topic_code: q.topic_code,
-      id6_code: q.id6_code,
-      options: q.options,
-      correct_answer: q.correct_answer,
-    };
-
-    for (const sub of subList) {
-      const answers =
-        sub.answers &&
-        typeof sub.answers === "object" &&
-        !Array.isArray(sub.answers)
-          ? (sub.answers as Record<string, unknown>)
-          : {};
-      const essayGrades =
-        sub.essay_grades &&
-        typeof sub.essay_grades === "object" &&
-        !Array.isArray(sub.essay_grades)
-          ? (sub.essay_grades as unknown as Record<string, EssayGradeItem>)
-          : {};
-
-      const evaluated = evaluateQuestionAttempt(qInput, answers, essayGrades);
-      if (!evaluated) continue;
-
-      if (code5) {
-        weakEntries.push({
-          topicCode: code5,
-          questionNumber: q.order_index + 1,
-          isWrong: evaluated.isWrong,
-        });
+      const difficulty: DifficultyLevel | null =
+        q.difficulty === "B" || q.difficulty === "H" || q.difficulty === "V"
+          ? q.difficulty
+          : null;
+      if (difficulty) {
+        const dEntry = diffAgg.get(difficulty);
+        if (dEntry) dEntry.questionCount += 1;
       }
 
-      const tEntry = topicAgg.get(topicKey);
-      if (tEntry) {
-        tEntry.earnedSum += evaluated.earned;
-        tEntry.maxSum += evaluated.maxPoints;
-        tEntry.attempts += 1;
-      }
+      return {
+        q,
+        code5,
+        topicKey,
+        difficulty,
+        questionNumber: idx + 1,
+      };
+    });
 
-      if (
-        q.difficulty &&
-        (q.difficulty === "B" || q.difficulty === "H" || q.difficulty === "V")
-      ) {
-        const dEntry = diffAgg.get(q.difficulty);
-        if (dEntry) {
-          dEntry.earnedSum += evaluated.earned;
-          dEntry.maxSum += evaluated.maxPoints;
-          dEntry.attempts += 1;
+    // Short-circuit khi đề có 0 bài nộp; khi có bài nộp -> keyset scan theo lô 200 bài
+    if (totalSubmissions > 0 && qMeta.length > 0) {
+      let lastSubId: string | null = null;
+
+      for (let batchIdx = 0; batchIdx < MAX_SUB_SCAN_BATCHES; batchIdx += 1) {
+        let scanQuery = admin
+          .from("exam_submissions")
+          .select("id, answers, essay_grades")
+          .eq("exam_id", id)
+          .order("id", { ascending: true })
+          .limit(SUB_SCAN_BATCH_SIZE);
+
+        if (lastSubId) {
+          scanQuery = scanQuery.gt("id", lastSubId);
         }
+
+        const { data: subBatch, error: scanError } = await scanQuery;
+        if (scanError) {
+          console.error("[stats] keyset scan error:", scanError);
+          return NextResponse.json(
+            { error: "Lỗi cơ sở dữ liệu khi phân tích câu sai của đề thi." },
+            { status: 500 },
+          );
+        }
+
+        const rows = subBatch ?? [];
+        if (rows.length === 0) break;
+
+        for (const sub of rows) {
+          const answers =
+            sub.answers &&
+            typeof sub.answers === "object" &&
+            !Array.isArray(sub.answers)
+              ? (sub.answers as Record<string, unknown>)
+              : {};
+          const essayGrades =
+            sub.essay_grades &&
+            typeof sub.essay_grades === "object" &&
+            !Array.isArray(sub.essay_grades)
+              ? (sub.essay_grades as unknown as Record<string, EssayGradeItem>)
+              : {};
+
+          for (const meta of qMeta) {
+            const evaluated = evaluateQuestionAttempt(
+              meta.q,
+              answers,
+              essayGrades,
+            );
+            if (!evaluated) continue;
+
+            if (meta.code5) {
+              weakAcc.add(meta.code5, meta.questionNumber, evaluated.isWrong);
+            }
+
+            const tEntry = topicAgg.get(meta.topicKey);
+            if (tEntry) {
+              tEntry.earnedSum += evaluated.earned;
+              tEntry.maxSum += evaluated.maxPoints;
+              tEntry.attempts += 1;
+            }
+
+            if (meta.difficulty) {
+              const dEntry = diffAgg.get(meta.difficulty);
+              if (dEntry) {
+                dEntry.earnedSum += evaluated.earned;
+                dEntry.maxSum += evaluated.maxPoints;
+                dEntry.attempts += 1;
+              }
+            }
+          }
+        }
+
+        if (rows.length < SUB_SCAN_BATCH_SIZE) break;
+        lastSubId = rows[rows.length - 1].id;
       }
     }
-  }
 
-  const topWeakTopics = buildTopWeakTopics(weakEntries, 5);
+    const topWeakTopics = weakAcc.toTopWeakTopics(5);
 
-  const topics = [...topicAgg.values()]
-    .map((t) => ({
-      ...t,
+    const topics = [...topicAgg.values()]
+      .map((t) => ({
+        ...t,
+        accuracyPct:
+          t.maxSum > 0
+            ? Number(((t.earnedSum / t.maxSum) * 100).toFixed(1))
+            : 0,
+      }))
+      .sort((a, b) => a.accuracyPct - b.accuracyPct);
+
+    const difficulties = [...diffAgg.values()].map((d) => ({
+      ...d,
       accuracyPct:
-        t.maxSum > 0 ? Number(((t.earnedSum / t.maxSum) * 100).toFixed(1)) : 0,
-    }))
-    .sort((a, b) => a.accuracyPct - b.accuracyPct);
+        d.maxSum > 0
+          ? Number(((d.earnedSum / d.maxSum) * 100).toFixed(1))
+          : 0,
+    }));
 
-  const difficulties = [...diffAgg.values()].map((d) => ({
-    ...d,
-    accuracyPct:
-      d.maxSum > 0 ? Number(((d.earnedSum / d.maxSum) * 100).toFixed(1)) : 0,
-  }));
-
-  const mappedSubs = subList.map((s) => {
-    const profRaw = s.profiles as unknown;
-    const prof = Array.isArray(profRaw) ? profRaw[0] : profRaw;
-    const pObj =
-      prof && typeof prof === "object"
-        ? (prof as {
-            id: string;
-            full_name: string;
-            username: string | null;
-            class_id: string | null;
-            classes?: unknown;
-          })
-        : null;
-    const clsRaw = pObj?.classes;
-    const cls = Array.isArray(clsRaw) ? clsRaw[0] : clsRaw;
-    const cObj =
-      cls && typeof cls === "object" && "name" in cls
-        ? (cls as { id: string; name: string; grade: number })
-        : null;
-
-    const totalScore = Number(s.total_score ?? 0);
-    return {
-      id: s.id,
-      student_id: s.student_id,
-      student_name: pObj?.full_name ?? "Học sinh",
-      username: pObj?.username ?? "",
-      class_id: cObj?.id ?? pObj?.class_id ?? null,
-      class_name: cObj?.name ?? "Chưa phân lớp",
-      attempt_number: s.attempt_number,
-      status: s.status as SubmissionStatus,
-      auto_score: Number(s.auto_score ?? 0),
-      essay_score: Number(s.essay_score ?? 0),
-      total_score: totalScore,
-      score10: normalizeToTen(totalScore, examMaxPoints),
-      duration_seconds: computeDurationSeconds(s.started_at, s.submitted_at),
-      tab_switch_count: s.tab_switch_count ?? 0,
-      total_away_seconds: s.total_away_seconds ?? 0,
-      started_at: s.started_at,
-      submitted_at: s.submitted_at,
-      graded_at: s.graded_at,
-    };
-  });
-
-  // Active ("Đang làm bài") sessions filtering
-  const now = new Date();
-  const nowMs = now.getTime();
-  const submittedAttemptKeys = new Set(
-    subList.map((s) => `${s.student_id}:${s.attempt_number}`),
-  );
-  const closeMs = exam.close_at ? Date.parse(exam.close_at) : null;
-  const durationLimitMs = exam.duration_minutes * 60_000;
-
-  const activeSessions =
-    exam.status !== "published" ||
-    (closeMs !== null && nowMs > closeMs + ACTIVE_SESSION_GRACE_MS)
-      ? []
-      : (openSessions ?? [])
-          .filter((sess) => {
-            if (submittedAttemptKeys.has(`${sess.student_id}:${sess.attempt_number}`)) {
-              return false;
-            }
-            const startedMs = Date.parse(sess.started_at);
-            if (!Number.isFinite(startedMs)) return false;
-            return nowMs - startedMs <= durationLimitMs + ACTIVE_SESSION_GRACE_MS;
-          })
-          .map((sess) => {
-            const profRaw = sess.profiles as unknown;
-            const prof = Array.isArray(profRaw) ? profRaw[0] : profRaw;
-            const pObj =
-              prof && typeof prof === "object"
-                ? (prof as {
-                    id: string;
-                    full_name: string;
-                    username: string | null;
-                    classes?: unknown;
-                  })
-                : null;
-            const clsRaw = pObj?.classes;
-            const cls = Array.isArray(clsRaw) ? clsRaw[0] : clsRaw;
-            const cObj =
-              cls && typeof cls === "object" && "name" in cls
-                ? (cls as { id: string; name: string; grade: number })
-                : null;
-
-            const startedMs = Date.parse(sess.started_at);
-            const elapsedSeconds = Math.max(
-              0,
-              Math.round((nowMs - startedMs) / 1000),
-            );
-            const remainingSeconds = Math.max(
-              0,
-              Math.round((durationLimitMs - (nowMs - startedMs)) / 1000),
-            );
-
-            return {
-              id: sess.id,
-              student_id: sess.student_id,
-              student_name: pObj?.full_name ?? "Học sinh",
-              username: pObj?.username ?? "",
-              class_name: cObj?.name ?? "Chưa phân lớp",
-              attempt_number: sess.attempt_number,
-              started_at: sess.started_at,
-              elapsed_seconds: elapsedSeconds,
-              remaining_seconds: remainingSeconds,
-              tab_switch_count: 0,
-            };
-          });
-
-  const proctoringWarnings = mappedSubs.filter((s) => s.tab_switch_count > 0);
-
-  return NextResponse.json({
-    exam: {
-      id: exam.id,
-      title: exam.title,
-      grade: exam.grade,
-      duration_minutes: exam.duration_minutes,
-      status: exam.status,
-      enable_proctoring: exam.enable_proctoring,
-      max_tab_switches: exam.max_tab_switches ?? null,
-      answer_visibility_mode: exam.answer_visibility_mode ?? "after_close",
-      answer_visibility_after_attempts:
-        exam.answer_visibility_after_attempts ?? null,
-      max_attempts: exam.max_attempts,
-      open_at: exam.open_at,
-      close_at: exam.close_at,
-      question_counts: questionCounts,
-    },
-    summary: {
-      totalSubmissions: subList.length,
-      uniqueStudents,
-      gradedCount: gradedSubs.length,
-      pendingCount,
-      avgScore: Number.isFinite(avgScore) ? avgScore : null,
-      minScore: Number.isFinite(minScore) ? minScore : null,
-      maxScore: Number.isFinite(maxScore) ? maxScore : null,
-      medianScore: Number.isFinite(medianScore) ? medianScore : null,
-      passCount,
-      passRatePct: Number.isFinite(passRatePct) ? passRatePct : 0,
-      goodCount,
-      goodRatePct: Number.isFinite(goodRatePct) ? goodRatePct : 0,
-      proctoringWarningCount: proctoringWarnings.length,
-    },
-    buckets,
-    topWeakTopics,
-    topics,
-    difficulties,
-    activeSessions,
-    proctoringWarnings,
-    submissions: mappedSubs,
-    serverNow: now.toISOString(),
-  });
+    return NextResponse.json({
+      exam: {
+        id: exam.id,
+        title: exam.title,
+        grade: exam.grade,
+        duration_minutes: exam.duration_minutes,
+        status: exam.status,
+        enable_proctoring: exam.enable_proctoring,
+        max_tab_switches: exam.max_tab_switches ?? null,
+        answer_visibility_mode: exam.answer_visibility_mode ?? "after_close",
+        answer_visibility_after_attempts:
+          exam.answer_visibility_after_attempts ?? null,
+        max_attempts: exam.max_attempts,
+        open_at: exam.open_at,
+        close_at: exam.close_at,
+        question_counts: questionCounts,
+      },
+      summary,
+      buckets,
+      topWeakTopics,
+      topics,
+      difficulties,
+      activeSessions,
+      classOptions,
+      serverNow: nowIso,
+    });
   } catch (err) {
     console.error("[stats] Unexpected error:", err);
     return NextResponse.json(

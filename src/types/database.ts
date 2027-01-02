@@ -506,6 +506,14 @@ export type Database = {
           username: string;
         }[];
       };
+      get_class_student_counts: {
+        Args: Record<PropertyKey, never>;
+        Returns: {
+          class_id: string | null;
+          locked_count: number;
+          student_count: number;
+        }[];
+      };
       get_essay_db_storage_stats: {
         Args: Record<PropertyKey, never>;
         Returns: {
@@ -527,6 +535,34 @@ export type Database = {
           orphan_count: number;
           total_storage_bytes: number;
           total_storage_objects: number;
+        }[];
+      };
+      get_exam_full_stats_summary: {
+        Args: {
+          p_exam_id: string;
+        };
+        Returns: {
+          avg_score: number | null;
+          bucket_0_2: number;
+          bucket_2_4: number;
+          bucket_4_5: number;
+          bucket_5_6_5: number;
+          bucket_6_5_8: number;
+          bucket_8_9: number;
+          bucket_9_10: number;
+          exam_max_points: number;
+          good_count: number;
+          good_rate_pct: number;
+          graded_count: number;
+          max_score: number | null;
+          median_score: number | null;
+          min_score: number | null;
+          pass_count: number;
+          pass_rate_pct: number;
+          pending_count: number;
+          proctoring_warning_count: number;
+          total_submissions: number;
+          unique_students: number;
         }[];
       };
       get_exam_list_aggregates: {
@@ -557,11 +593,63 @@ export type Database = {
           total_count: number;
         }[];
       };
+      get_exam_submission_class_counts: {
+        Args: {
+          p_exam_id: string;
+        };
+        Returns: {
+          class_id: string | null;
+          class_name: string;
+          submission_count: number;
+        }[];
+      };
+      get_exam_submissions_page: {
+        Args: {
+          p_class_filter?: string;
+          p_exam_id: string;
+          p_only_pending?: boolean;
+          p_page?: number;
+          p_page_size?: number;
+          p_search?: string;
+          p_sort?: string;
+        };
+        Returns: {
+          items: Json;
+          total_count: number;
+        }[];
+      };
+      get_student_analytics_summary: {
+        Args: {
+          p_cutoff?: string | null;
+          p_student_id: string;
+        };
+        Returns: {
+          avg_score10: number | null;
+          max_score10: number | null;
+          min_score10: number | null;
+          pass_count: number;
+          pass_rate_pct: number | null;
+          progress_points: Json;
+          total_attempts: number;
+        }[];
+      };
       get_student_essay_storage_paths: {
         Args: {
           p_student_id: string;
         };
         Returns: string[];
+      };
+      get_student_submissions_page: {
+        Args: {
+          p_cutoff?: string | null;
+          p_page?: number;
+          p_page_size?: number;
+          p_student_id: string;
+        };
+        Returns: {
+          items: Json;
+          total_count: number;
+        }[];
       };
       get_submission_essay_meta: {
         Args: {
